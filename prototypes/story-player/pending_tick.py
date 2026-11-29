@@ -94,8 +94,12 @@ def _decode(source: Timeline, invocation: Invocation, raw: bytes) -> PendingTick
         if (body["listen"] != [_binding(b) for b in invocation.listen]
             or body["sing"] != [_binding(b) for b in invocation.sing]):
             raise TimelineError("pending-tick binding mismatch")
-        before = load_timeline_take(source, json.dumps(body["before"]).encode())
-        after = load_timeline_take(source, json.dumps(body["after"]).encode())
+        before = load_timeline_take(source, json.dumps(
+            body["before"], ensure_ascii=False, separators=(",", ":")
+        ).encode("utf-8"))
+        after = load_timeline_take(source, json.dumps(
+            body["after"], ensure_ascii=False, separators=(",", ":")
+        ).encode("utf-8"))
         _validate(source, before, invocation)
         if (after.next_tick != before.next_tick + 1
             or after.listened[:len(before.listened)] != before.listened
@@ -106,6 +110,8 @@ def _decode(source: Timeline, invocation: Invocation, raw: bytes) -> PendingTick
                for r in new_listen):
             raise TimelineError("pending-tick input crossed binding")
         outputs = after.sung[len(before.sung):]
+        if any(r.tick != invocation.tick for r in outputs):
+            raise TimelineError("pending-tick output crossed tick")
         channels = {b.stream: b.channel for b in invocation.sing}
         expected = [{"key": _key(source, invocation.run_id, invocation.tick, i),
                      "channel": channels[r.stream], "record": _record(r)}

@@ -45,13 +45,16 @@ operator's invocation, not untrusted record bytes. The player plugin presents
 the frame and routes the declared listen/sing streams; Canticle discovery and
 actual send are adapters, not hidden side effects of parsing.
 
-The local `workload.play_one_tick` proves the ordering with injected functions:
+The legacy local `workload.play_one_tick` proves ordering with injected functions:
 receive authorized inputs → validate and infer one frame → save the take →
-emit each output with a deterministic delivery key. It does not own a clock,
-queue, Temporal worker, code-agent session, or Canticle transport. A real sink
-must deduplicate delivery keys; if save succeeds and send fails, replay the
-saved outputs rather than infer a different world. The current local slice
-does not yet implement that recovery dispatcher; the gap is explicit.
+emit each output with a deterministic delivery key. Its save callback is not
+durable custody. The separate local `pending_tick.prepare_tick` writes a
+source-, run-, tick- and binding-bound pending record before any send;
+`retry_pending` reopens it and sends the same saved outputs and keys without
+receiving or inferring again. A real sink must deduplicate those keys. Neither
+path owns a clock, queue, Temporal worker, code-agent session, or Canticle
+transport. The pending path has no completion/settlement ledger: a caller must
+not delete and re-elect a tick after an uncertain send.
 
 No-answer is an input event too: at a juncture the declared default is applied
 before inference. All views of a tick receive the same fact state. Input is
@@ -74,9 +77,10 @@ and broadcast shape, while keeping its existing owner and station untouched.
 ## Evolution gates (in order)
 
 1. **Now:** source/take boundary and injected workload adapter; offline tests.
-2. **Next:** durable per-tick outbox, crash/retry tests, and record-library URI
-   resolution with verified bytes. No transport until duplicate/no-send loss is
-   specified and tested.
+2. **In progress:** the local pending-tick file and crash/retry tests prove
+   save-before-send and stable replay. Completion/settlement custody and
+   record-library URI resolution with verified bytes remain open. No transport
+   until duplicate/no-send loss is specified and tested end to end.
 3. **Then:** a real Temporal/ghost-action invocation and a code-agent plugin
    canary. Prove its model sees the frame, reasons over a rule, and cannot
    publish outside declared, authorized bindings.

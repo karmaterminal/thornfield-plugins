@@ -1,6 +1,8 @@
 """Crash/retry proof at the injected workload boundary; no live transport."""
 import json
+import os
 from pathlib import Path
+import stat
 import sys
 import tempfile
 import unittest
@@ -18,6 +20,7 @@ def fixture():
         "schema": "thornfield.timeline.v1", "ticks": 2,
         "streams": [
             {"id": "vote", "direction": "listen", "media_type": "text/plain"},
+            {"id": "unbound", "direction": "listen", "media_type": "text/plain"},
             {"id": "action", "direction": "sing", "media_type": "text/plain"},
             {"id": "smoke", "direction": "sing", "media_type": "text/plain"},
         ],
@@ -30,6 +33,54 @@ def fixture():
 
 
 class PendingTickTests(unittest.TestCase):
+    def test_file_and_directory_fsync_precede_return(self):
+        source, invocation = fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pending.json"
+            order = []
+            real_fsync, real_link = os.fsync, os.link
+
+            def observed_fsync(fd):
+                order.append("fsync-dir" if stat.S_ISDIR(os.fstat(fd).st_mode)
+                             else "fsync-file")
+                return real_fsync(fd)
+
+            def observed_link(src, dst):
+                order.append("link")
+                return real_link(src, dst)
+
+            with patch("pending_tick.os.fsync", side_effect=observed_fsync), \
+                 patch("pending_tick.os.link", side_effect=observed_link):
+                prepare_tick(source, start_timeline(source), invocation, path,
+                             receive=lambda *_: (),
+                             infer=lambda frame: (Record(frame.tick, "action", "step"),))
+            self.assertEqual(order, ["fsync-file", "link", "fsync-dir"])
+
+    def test_racing_record_is_never_replaced(self):
+        source, invocation = fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pending.json"
+
+            def competing_infer(frame):
+                path.write_bytes(b"another election")
+                return (Record(frame.tick, "action", "step"),)
+
+            with self.assertRaises(OSError):
+                prepare_tick(source, start_timeline(source), invocation, path,
+                             receive=lambda *_: (), infer=competing_infer)
+            self.assertEqual(path.read_bytes(), b"another election")
+            self.assertEqual(sorted(os.listdir(tmp)), ["pending.json"])
+
+    def test_non_ascii_take_reopens_with_canonical_byte_size(self):
+        source, invocation = fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pending.json"
+            text = "漢" * 180_000
+            pending = prepare_tick(source, start_timeline(source), invocation, path,
+                                   receive=lambda *_: (),
+                                   infer=lambda frame: (Record(frame.tick, "action", text),))
+            self.assertEqual(load_pending(source, invocation, path), pending)
+
     def test_crash_retry_reopens_exact_outputs_without_reinference(self):
         source, invocation = fixture()
         with tempfile.TemporaryDirectory() as tmp:
@@ -127,6 +178,41 @@ class PendingTickTests(unittest.TestCase):
                 retry_pending(source, invocation, path, send=lambda *_: self.fail("sent"))
             path.write_bytes(raw)
             self.assertEqual(len(load_pending(source, invocation, path).deliveries), 1)
+
+    def test_each_saved_record_guard_refuses_before_send(self):
+        source, invocation = fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pending.json"
+            prepare_tick(source, start_timeline(source), invocation, path,
+                         receive=lambda *_: (Record(0, "vote", "open"),),
+                         infer=lambda frame: (Record(frame.tick, "action", "step"),))
+            original = json.loads(path.read_bytes())
+
+            def write_changed(change, *, digest=True):
+                envelope = json.loads(json.dumps(original))
+                change(envelope["body"])
+                if digest:
+                    canonical = json.dumps(envelope["body"], ensure_ascii=False,
+                                           sort_keys=True, separators=(",", ":")).encode()
+                    envelope["sha256"] = hashlib.sha256(canonical).hexdigest()
+                path.write_text(json.dumps(envelope))
+
+            changes = {
+                "stale digest": (lambda b: (
+                    b["after"]["sung"][0].update(text="TAMPERED"),
+                    b["deliveries"][0]["record"].update(text="TAMPERED")), False),
+                "listen binding": (lambda b: b["listen"][0].update(
+                    channel="input:other"), True),
+                "take consistency": (lambda b: b["after"].update(next_tick=2), True),
+                "input crossed": (lambda b: b["after"]["listened"][0].update(
+                    stream="unbound"), True),
+            }
+            for name, (change, digest) in changes.items():
+                with self.subTest(name=name):
+                    write_changed(change, digest=digest)
+                    with self.assertRaises(TimelineError):
+                        retry_pending(source, invocation, path,
+                                      send=lambda *_: self.fail("sent invalid record"))
 
     def test_delivery_key_binds_source_not_just_run_and_tick(self):
         source, invocation = fixture()
