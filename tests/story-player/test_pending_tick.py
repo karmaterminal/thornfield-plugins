@@ -142,6 +142,31 @@ class PendingTickTests(unittest.TestCase):
                 keys.append(pending.deliveries[0].key)
             self.assertNotEqual(*keys)
 
+    def test_idempotent_sink_keeps_one_copy_across_retries(self):
+        source, invocation = fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pending.json"
+            pending = prepare_tick(
+                source, start_timeline(source), invocation, path,
+                receive=lambda *_: (),
+                infer=lambda frame: (
+                    Record(frame.tick, "action", "step"),
+                    Record(frame.tick, "smoke", "blue"),
+                ),
+            )
+            accepted = {}
+
+            def deduplicating_sink(delivery):
+                accepted.setdefault(delivery.key, delivery)
+
+            for _ in range(3):
+                self.assertEqual(
+                    retry_pending(source, invocation, path, send=deduplicating_sink),
+                    pending.after,
+                )
+            self.assertEqual(list(accepted.values()), list(pending.deliveries))
+            self.assertEqual(len(accepted), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
