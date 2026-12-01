@@ -18,6 +18,7 @@ Leave this process running in the foreground. Open `http://127.0.0.1:18080/` in 
 | Task | Steps and completion check |
 | --- | --- |
 | Diagnose a physical link | Inspect **Link** for status, negotiated speed and duplex. Use **SFP** for module diagnostics where present, and compare two **Stats** or **Errors** samples without clearing counters. |
+| Check three LACP pairs | In **LAG**, use dynamic LACP with at least one active end on each link. Verify that both members of each pair share a **Trunk** and **Partner**, and that the three peers form three distinct trunks. The **Group** field applies to static LAG. Keep MGMT/BOOT out of the pairs. |
 | Rename a port | In **Link**, match the port number and record its existing **Name**. Edit that field. Review pending edits before **Apply All**, then reload and check the new name on the same port. Restore the old value through the same field if needed. |
 | Inspect a VLAN | Read **VLANs** for the VLAN ID and port members, **VLAN** for each port's default VLAN ID, receive policy and filtering mode, and **System** for management restrictions. Trace the uplink and management path before proposing edits. |
 | Preserve the current configuration | In **System**, use **Save Backup**, store the downloaded file privately and verify it arrived. **Restore Backup** replaces configuration. |

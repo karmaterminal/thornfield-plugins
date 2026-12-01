@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "mikrotik-switch",
-  "version": "0.1.0",
-  "description": "Manage a MikroTik CRS312-4C+8XG-RM. Inspect RouterOS links, combo media, bridge offload and VLANs over SSH, and make verified changes in Safe Mode. On SwOS, use the web UI directly or through a local SSH forward.",
+  "version": "0.2.0",
+  "description": "Manage a MikroTik CRS312-4C+8XG-RM. Inspect RouterOS links, bridge offload and VLANs over SSH. Commission three two-port LACP bonds on one data bridge, keep MGMT separate, and verify changes in Safe Mode. On SwOS, use the web UI directly or through a local SSH forward.",
   "author": {
     "name": "karmaterminal"
   },
@@ -14,6 +14,7 @@
     "routeros",
     "swos",
     "ssh",
-    "switching"
+    "switching",
+    "lacp"
   ]
 }
