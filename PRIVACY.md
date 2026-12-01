@@ -202,6 +202,20 @@ Uninstall the plugin: `/plugin uninstall summon-human@thornfield-plugins`, or in
 `copilot plugin uninstall summon-human`. It keeps nothing locally. A request issue stays in the
 alarm's repository and its history; ask that repository's maintainers to delete it.
 
+## mikrotik-switch
+
+The helper runs OpenSSH on demand against the named switch using the SSH configuration,
+keys or agent already available to that process. It prints RouterOS replies, including
+interface names, MAC addresses, VLAN membership and device identifiers, to the calling
+session. The client may send this output to its inference provider. The helper keeps
+no inventory or logs. Installing the plugin starts no process.
+
+When you request a change, the skill uses the configured account to edit the switch.
+With the optional SwOS tunnel, the jump host forwards HTTP to the specified switch.
+SwOS backups downloaded in the browser remain at the location you choose.
+Uninstalling removes the plugin. Switch settings, browser downloads, SSH configuration,
+and your client's transcript have their own lifetimes.
+
 ## Changes and contact
 
 Changes to this policy are made in this file, and its history is the repository's git history.
