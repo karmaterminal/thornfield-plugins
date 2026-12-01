@@ -21,6 +21,8 @@ For a write session, use a second alias such as `crs312-change` pointing to the 
 ssh -o BatchMode=yes -o StrictHostKeyChecking=yes crs312-read '/system resource print'
 ```
 
+For a dedicated management network, keep MGMT/BOOT outside the data bridge and bonds. The factory address may be on the bridge. Verify a fresh login to the standalone management address before starting the LACP cutover.
+
 A RouterOS reply includes the board name and running version. On a timeout, check the management route, service port and access restrictions. On a key or authentication error, resolve the named SSH error locally. If the SwOS System page is visible, follow the SwOS recipe. A reboot into a different OS interrupts forwarding and may change the management address and configuration.
 
 [MikroTik hardware guide](https://help.mikrotik.com/docs/spaces/UM/pages/17956990/CRS312-4C%208XG-RM) · [RouterOS users and SSH keys](https://help.mikrotik.com/docs/spaces/ROS/pages/8978504/User) · [RouterOS SSH](https://help.mikrotik.com/docs/spaces/ROS/pages/132350014/SSH)

@@ -20,6 +20,8 @@ copilot plugin install mikrotik-switch@thornfield-plugins
 
 On the machine that will run SSH, [configure an alias and verify the host key](skills/mikrotik-switch/references/commission.md). Use Python 3 and OpenSSH for the read helper. A separate change account and a persistent terminal are used for the RouterOS write recipes.
 
+For a router and two dual-NIC machines, follow the [three-pair LACP recipe](skills/mikrotik-switch/references/lacp.md). It covers the port map, the management cutover, bridge and VLAN membership, per-peer verification and a bidirectional throughput test.
+
 ## Try it
 
 - “On `crs312-read`, which ports negotiated 10G, and which medium is active on each combo port?”
