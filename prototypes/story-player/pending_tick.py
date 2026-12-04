@@ -161,10 +161,11 @@ def _elected_path(path: Path, source_sha256: str, run_id: str, tick: int) -> Pat
     return path.parent / (".elected-" + hashlib.sha256(identity).hexdigest())
 
 
-def _election_record(pending: PendingTick, raw: bytes) -> bytes:
+def _election_record(path: Path, pending: PendingTick, raw: bytes) -> bytes:
     body = {"version": 1, "source_id": pending.source_id,
             "source_sha256": pending.source_sha256, "run_id": pending.run_id,
-            "tick": pending.tick, "pending_sha256": hashlib.sha256(raw).hexdigest()}
+            "tick": pending.tick, "pending_name": path.name,
+            "pending_sha256": hashlib.sha256(raw).hexdigest()}
     return (json.dumps(body, ensure_ascii=False, sort_keys=True,
                        separators=(",", ":")) + "\n").encode("utf-8")
 
@@ -175,8 +176,37 @@ def _validate_election(path: Path, pending: PendingTick, raw: bytes) -> None:
                                     pending.run_id, pending.tick).read_bytes()
     except OSError as exc:
         raise TimelineError("election custody is missing") from exc
-    if elected_raw != _election_record(pending, raw):
+    if elected_raw != _election_record(path, pending, raw):
         raise TimelineError("election does not match pending custody")
+
+
+def _require_previous_settled(source: Timeline, take: TimelineTake,
+                              invocation: Invocation, path: Path) -> None:
+    if invocation.tick == 0:
+        return
+    marker = _elected_path(path, source.sha256, invocation.run_id,
+                           invocation.tick - 1)
+    try:
+        body = json.loads(marker.read_bytes(), object_pairs_hook=_strict_pairs)
+        name = body["pending_name"]
+        if (not isinstance(name, str) or not name or Path(name).name != name
+            or name in (".", "..")):
+            raise TimelineError("invalid previous election path")
+        previous_path = path.parent / name
+        raw = previous_path.read_bytes()
+        envelope = json.loads(raw, object_pairs_hook=_strict_pairs)
+        saved = envelope["body"]
+        previous_invocation = Invocation(
+            invocation.run_id, source.id, invocation.tick - 1,
+            tuple(Binding(**item) for item in saved["listen"]),
+            tuple(Binding(**item) for item in saved["sing"]))
+        previous = _decode(source, previous_invocation, raw)
+        _validate_election(previous_path, previous, raw)
+        _validate_settled(previous_path, previous, raw)
+        if previous.after != take:
+            raise TimelineError("take differs from previous settled tick")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise TimelineError("previous tick is not settled") from exc
 
 
 def _settled_body(pending: PendingTick, raw: bytes) -> dict:
@@ -227,6 +257,7 @@ def prepare_tick(
 ) -> PendingTick:
     """Elect exactly once and durably save before any caller may send."""
     _validate(source, take, invocation)
+    _require_previous_settled(source, take, invocation, Path(path))
     elected = _elected_path(Path(path), source.sha256, invocation.run_id,
                             invocation.tick)
     if (Path(path).exists() or elected.exists()
@@ -251,7 +282,7 @@ def prepare_tick(
     _decode(source, invocation, raw)
     # The marker is an independent no-replace election index. A crash between
     # this write and pending publication blocks recovery rather than re-electing.
-    _atomic_create(elected, _election_record(pending, raw))
+    _atomic_create(elected, _election_record(Path(path), pending, raw))
     _atomic_create(Path(path), raw)
     return pending
 

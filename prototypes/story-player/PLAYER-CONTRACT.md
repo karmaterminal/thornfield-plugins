@@ -58,7 +58,9 @@ persisted in the custody directory before the pending record; if custody is
 interrupted there, the tick blocks for manual recovery rather than being
 re-elected at the same or a different path in that directory. These records remain
 the local election ledger;
-the next tick uses a distinct path only after the prior tick is settled. A real
+the next tick uses a distinct path in the same custody directory only after the
+prior tick's pending and settled records validate and its saved `after` equals
+the supplied next take. A real
 sink must deduplicate keys and refuse the same key with different payload bytes.
 Neither
 path owns a clock, queue, Temporal worker, code-agent session, or Canticle

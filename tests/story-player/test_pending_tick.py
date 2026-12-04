@@ -35,6 +35,27 @@ def fixture():
 
 
 class PendingTickTests(unittest.TestCase):
+    def test_retry_return_cannot_advance_until_previous_tick_settles(self):
+        source, first = fixture()
+        second = Invocation(first.run_id, source.id, 1, first.listen, first.sing)
+        with tempfile.TemporaryDirectory() as tmp:
+            first_path = Path(tmp) / "tick-0.json"
+            next_path = Path(tmp) / "tick-1.json"
+            pending = prepare_tick(source, start_timeline(source), first, first_path,
+                                   receive=lambda *_: (),
+                                   infer=lambda frame: (Record(frame.tick, "action", "step"),))
+            after_retry = retry_pending(source, first, first_path, send=lambda *_: None)
+            with self.assertRaisesRegex(TimelineError, "previous tick is not settled"):
+                prepare_tick(source, after_retry, second, next_path,
+                             receive=lambda *_: self.fail("received before settlement"),
+                             infer=lambda *_: self.fail("inferred before settlement"))
+            receipts = tuple(DeliveryReceipt(d.key, delivery_payload_sha256(d))
+                             for d in pending.deliveries)
+            settled = settle_pending(source, first, first_path, receipts)
+            self.assertEqual(settled, after_retry)
+            prepare_tick(source, settled, second, next_path,
+                         receive=lambda *_: (), infer=lambda frame: ())
+
     def test_uncertain_ack_keeps_election_until_all_payload_receipts_settle(self):
         source, invocation = fixture()
         with tempfile.TemporaryDirectory() as tmp:
@@ -129,10 +150,13 @@ class PendingTickTests(unittest.TestCase):
 
     def test_output_restamped_to_earlier_tick_refuses_before_send(self):
         source, first = fixture()
-        before = advance_timeline(source, start_timeline(source), listen=(),
-                                  infer=lambda frame: ())
         invocation = Invocation(first.run_id, source.id, 1, first.listen, first.sing)
         with tempfile.TemporaryDirectory() as tmp:
+            first_path = Path(tmp) / "first.json"
+            elected = prepare_tick(source, start_timeline(source), first, first_path,
+                                   receive=lambda *_: (), infer=lambda frame: ())
+            before = settle_pending(source, first, first_path, ())
+            self.assertEqual(before, elected.after)
             path = Path(tmp) / "pending.json"
             prepare_tick(source, before, invocation, path,
                          receive=lambda *_: (),
