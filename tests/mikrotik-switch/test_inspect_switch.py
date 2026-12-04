@@ -16,6 +16,7 @@ import json, os, sys
 with open(os.environ['SSH_CALLS'], 'a') as log:
     print(json.dumps(sys.argv[1:]), file=log)
 sys.stdout.write(os.environ['SSH_REPLY'])
+sys.stderr.write(os.environ.get('SSH_DIAGNOSTIC', ''))
 sys.exit(int(os.environ['SSH_STATUS']))
 """
 
@@ -30,9 +31,9 @@ class InspectSwitchTest(unittest.TestCase):
         ssh.chmod(0o755)
         self.log = self.directory / "calls"
 
-    def run_cli(self, host, topic, reply="", status=0):
+    def run_cli(self, host, topic, reply="", status=0, diagnostic=""):
         env = dict(os.environ, PATH=str(self.directory) + os.pathsep + os.environ["PATH"],
-                   SSH_CALLS=str(self.log), SSH_REPLY=reply, SSH_STATUS=str(status))
+                   SSH_CALLS=str(self.log), SSH_REPLY=reply, SSH_STATUS=str(status), SSH_DIAGNOSTIC=diagnostic)
         return subprocess.run([sys.executable, str(SCRIPT), host, topic], env=env,
                               capture_output=True, text=True)
 
@@ -76,6 +77,47 @@ class InspectSwitchTest(unittest.TestCase):
     def test_empty_table_may_complete(self):
         result = self.run_cli("switch-1", "bonding", MARKER + "\n")
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_metadata_projection(self):
+        rows = {
+            "scripts": dict(name="discord-send", owner="admin", policy="read;test",
+                            **{"dont-require-permissions": "false", "run-count": "2"}),
+            "scheduler": dict(name="once", disabled="false", policy="read;write;test", interval="00:00:00",
+                              **{"start-date": "2026-12-03", "start-time": "15:14:00", "run-count": "0", "next-run": ""}),
+            "netwatch": dict(name="peer-a-icmp", host="192.0.2.31", type="icmp", disabled="false", status="up", since="", interval="30s"),
+            "api": dict(name="api-ssl", port="8729", disabled="true"),
+            "snmp": {"security": "private", "addresses": "192.0.2.9/32", "read-access": "true",
+                     "write-access": "false", "authentication-protocol": "SHA256", "encryption-protocol": "AES",
+                     "agent-enabled": "true"},
+        }
+        for topic, row in rows.items():
+            with self.subTest(topic=topic):
+                result = self.run_cli("switch", topic, json.dumps(row) + "\n" + MARKER)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout.splitlines()[1]), row)
+                remote = self.calls()[-1][-1]
+                for field in ("source", "on-event", "up-script", "down-script", "test-script",
+                              "authentication-password", "encryption-password", "comment", "print detail"):
+                    self.assertNotIn(field, remote)
+                if topic == "snmp":
+                    self.assertNotIn("get $entry name", remote)
+
+    def test_unexpected_metadata_or_diagnostic_is_withheld(self):
+        secret = "https://example.invalid/api/webhooks/test/private"
+        for reply, status in [(secret, 0), (json.dumps({"source": secret}) + "\n" + MARKER, 0),
+                              ("", 255)]:
+            with self.subTest(status=status, reply_type=reply[:1]):
+                result = self.run_cli("switch", "scripts", reply, status, secret)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn(secret, result.stdout + result.stderr)
+
+    def test_url_in_freeform_name_is_withheld(self):
+        secret = "https://example.invalid/api/webhooks/test/private"
+        row = dict(name=secret, port="8729", disabled="false")
+        result = self.run_cli("switch", "api", json.dumps(row) + "\n" + MARKER)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("[withheld]", result.stdout)
+        self.assertNotIn(secret, result.stdout + result.stderr)
 
     def test_untrusted_host_or_freeform_command_never_reaches_ssh(self):
         for host, topic in [("-oProxyCommand=false", "ports"), ("switch;bad", "bridge"),

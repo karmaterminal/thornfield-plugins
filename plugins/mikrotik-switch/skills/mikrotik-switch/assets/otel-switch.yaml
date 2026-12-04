@@ -1,0 +1,61 @@
+# Standalone example. Merge these named components into the deployed Collector.
+receivers:
+  snmp/crs312:
+    endpoint: ${env:SWITCH_SNMP_ENDPOINT}
+    collection_interval: 30s
+    timeout: 3s
+    version: v3
+    security_level: auth_priv
+    user: ${env:SWITCH_SNMP_USER}
+    auth_type: ${env:SWITCH_SNMP_AUTH_TYPE}
+    auth_password: ${env:SWITCH_SNMP_AUTH_PASSWORD}
+    privacy_type: AES
+    privacy_password: ${env:SWITCH_SNMP_PRIV_PASSWORD}
+    attributes:
+      interface.name:
+        oid: "1.3.6.1.2.1.31.1.1.1.1"
+    metrics:
+      switch.interface.rx_bytes:
+        unit: By
+        sum: { value_type: int, aggregation: cumulative, monotonic: true }
+        column_oids:
+          - oid: "1.3.6.1.2.1.31.1.1.1.6"
+            attributes: [{ name: interface.name }]
+      switch.interface.tx_bytes:
+        unit: By
+        sum: { value_type: int, aggregation: cumulative, monotonic: true }
+        column_oids:
+          - oid: "1.3.6.1.2.1.31.1.1.1.10"
+            attributes: [{ name: interface.name }]
+      switch.interface.oper_status:
+        unit: "1"
+        gauge: { value_type: int }
+        column_oids:
+          - oid: "1.3.6.1.2.1.2.2.1.8"
+            attributes: [{ name: interface.name }]
+  syslog/crs312:
+    udp:
+      listen_address: ${env:SWITCH_SYSLOG_LISTEN}
+    protocol: rfc3164
+    location: ${env:SWITCH_TIMEZONE}
+processors:
+  resource/crs312:
+    attributes:
+      - { key: service.name, action: upsert, value: routeros }
+      - { key: service.instance.id, action: upsert, value: "${env:SWITCH_ID}" }
+  batch/crs312: {}
+exporters:
+  otlphttp/switchmetrics:
+    endpoint: ${env:SWITCH_METRICS_OTLP_BASE}
+  otlphttp/switchlogs:
+    endpoint: ${env:SWITCH_LOKI_OTLP_BASE}
+service:
+  pipelines:
+    metrics/crs312:
+      receivers: [snmp/crs312]
+      processors: [resource/crs312, batch/crs312]
+      exporters: [otlphttp/switchmetrics]
+    logs/crs312:
+      receivers: [syslog/crs312]
+      processors: [resource/crs312, batch/crs312]
+      exporters: [otlphttp/switchlogs]
