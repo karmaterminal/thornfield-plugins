@@ -33,11 +33,14 @@ class DeliveryReceipt:
     payload_sha256: str
 
 
-def delivery_payload_sha256(delivery: Delivery) -> str:
+def delivery_payload_bytes(delivery: Delivery) -> bytes:
     payload = {"channel": delivery.channel, "record": _record(delivery.record)}
-    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True,
-                     separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(raw).hexdigest()
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":")).encode("utf-8")
+
+
+def delivery_payload_sha256(delivery: Delivery) -> str:
+    return hashlib.sha256(delivery_payload_bytes(delivery)).hexdigest()
 
 
 def _key(source: Timeline, run_id: str, tick: int, index: int) -> str:

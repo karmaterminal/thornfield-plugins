@@ -12,9 +12,10 @@ import hashlib
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "prototypes/story-player"))
 from pending_tick import (DeliveryReceipt, delivery_payload_sha256, load_pending,
                           prepare_tick, retry_pending, settle_pending)
+from local_delivery_sink import LocalDeliverySink
 from timeline import (Record, TimelineError, advance_timeline, dump_timeline_take,
                       read_timeline, start_timeline)
-from workload import Binding, Invocation
+from workload import Binding, Delivery, Invocation
 
 
 def fixture():
@@ -35,6 +36,50 @@ def fixture():
 
 
 class PendingTickTests(unittest.TestCase):
+    def test_durable_local_sink_recovers_uncertain_ack_and_refuses_conflict(self):
+        source, invocation = fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pending.json"
+            sink_path = Path(tmp) / "sink.sqlite"
+            pending = prepare_tick(source, start_timeline(source), invocation, path,
+                                   receive=lambda *_: (), infer=lambda frame: (
+                                       Record(frame.tick, "action", "step"),
+                                       Record(frame.tick, "smoke", "blue")))
+            sink = LocalDeliverySink(sink_path)
+            try:
+                def lost_ack(delivery):
+                    sink.put(delivery)  # Commit succeeded; caller loses the reply.
+                    raise OSError("acknowledgement lost")
+
+                with self.assertRaisesRegex(OSError, "acknowledgement lost"):
+                    retry_pending(source, invocation, path, send=lost_ack)
+            finally:
+                sink.close()
+
+            reopened = LocalDeliverySink(sink_path)
+            try:
+                first, second = pending.deliveries
+                first_receipt = reopened.receipt(first)
+                self.assertEqual(first_receipt,
+                                 DeliveryReceipt(first.key, delivery_payload_sha256(first)))
+                self.assertIsNone(reopened.receipt(second))
+                changed = Delivery(first.key, first.channel,
+                                   Record(first.record.tick, first.record.stream, "different"))
+                with self.assertRaisesRegex(TimelineError, "conflicts"):
+                    reopened.put(changed)
+                self.assertEqual(reopened.receipt(first), first_receipt)
+                second_receipt = reopened.put(second)
+                self.assertEqual(settle_pending(source, invocation, path,
+                                                (first_receipt, second_receipt)),
+                                 pending.after)
+                self.assertEqual(retry_pending(source, invocation, path,
+                                               send=lambda *_: self.fail("sent settled")),
+                                 pending.after)
+                self.assertEqual(reopened.connection.execute(
+                    "SELECT count(*) FROM deliveries").fetchone()[0], 2)
+            finally:
+                reopened.close()
+
     def test_retry_return_cannot_advance_until_previous_tick_settles(self):
         source, first = fixture()
         second = Invocation(first.run_id, source.id, 1, first.listen, first.sing)

@@ -56,7 +56,8 @@ save-before-send with deterministic delivery keys. Run
 it is not a Temporal worker, a live Canticle sender, or a durable retry outbox.
 
 `pending_tick.py` is the separate local custody path for workorder #22. Use one
-stable, distinct pending-file path per run and tick: `prepare_tick` receives
+protected custody directory per run and a stable, distinct pending-file path per
+tick: `prepare_tick` receives
 and infers once, validates the source/run/tick and explicit bindings, then
 atomically creates a versioned record containing both take states and the exact
 deliveries. It fsyncs the file and parent directory before returning. Only
@@ -67,8 +68,11 @@ Do not prepare the next tick until this one is settled. The injected
 delivery, each binding its stable key to the SHA-256 of the canonical channel
 and record bytes. An uncertain send or callback return is not a receipt: retry
 the identical pending deliveries or query the sink before settling. Settlement
-atomically creates a `.settled` sidecar bound to the pending bytes; both files
-remain as the local election ledger, with no delete/archive API. On reopen,
+atomically creates a `.settled` sidecar bound to the pending bytes. A separate
+source/run/tick election index blocks a second election under another filename
+in that directory; prior settlement and the exact saved `after` take are checked
+before the next tick. These records remain as local custody, with no
+delete/archive API. On reopen,
 `retry_pending` validates a settled record and returns the saved take without
 sending again. A real sink **must deduplicate**
 `thornfield.delivery.v1:sha256:...` keys and reject the same key with different
@@ -80,7 +84,11 @@ The envelope SHA-256 detects accidental corruption, not malicious replacement
 by someone with write access to the pending file. Keep that file in a protected
 local state directory. The local settlement record is not proof that an actual
 sink durably accepted the bytes; that adapter and its receipt contract remain
-unimplemented. This prototype has no transport, authorization service,
+unimplemented. `local_delivery_sink.py` is only an offline SQLite specimen: it
+persists exact payload bytes, permits identical retry, refuses a same-key/
+different-bytes conflict, and can be queried after a lost acknowledgement. It
+does not implement or prove a Canticle sink. This prototype has no transport,
+authorization service,
 scheduler, or live encounter. Run
 `python3 tests/story-player/test_pending_tick.py -v`.
 

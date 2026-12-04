@@ -57,14 +57,12 @@ settled sidecar. A no-replace, source/run/tick-indexed election record is
 persisted in the custody directory before the pending record; if custody is
 interrupted there, the tick blocks for manual recovery rather than being
 re-elected at the same or a different path in that directory. These records remain
-the local election ledger;
-the next tick uses a distinct path in the same custody directory only after the
+the local election ledger. The next tick uses a distinct path there only after the
 prior tick's pending and settled records validate and its saved `after` equals
-the supplied next take. A real
-sink must deduplicate keys and refuse the same key with different payload bytes.
-Neither
-path owns a clock, queue, Temporal worker, code-agent session, or Canticle
-transport. The local sidecar does not prove a real sink's acknowledgement: the
+the supplied next take. `local_delivery_sink.py` is an offline SQLite specimen
+that durably deduplicates exact payload bytes and refuses same-key/different-bytes;
+it is not the Canticle sink. Neither path owns a clock, queue, Temporal worker,
+code-agent session, or Canticle transport. The local sidecar does not prove a real sink's acknowledgement: the
 trusted adapter and its durable receipt contract remain open. A caller must
 not delete and re-elect a tick after an uncertain send.
 
@@ -90,8 +88,9 @@ and broadcast shape, while keeping its existing owner and station untouched.
 
 1. **Now:** source/take boundary and injected workload adapter; offline tests.
 2. **In progress:** the local pending-tick file and crash/retry tests prove
-   save-before-send and stable replay. An injected settlement sidecar tests
-   complete receipts and local reopen, but a durable sink acknowledgement,
+   save-before-send and stable replay. An injected settlement sidecar and offline
+   SQLite sink specimen test complete receipts, uncertain-ack recovery and local
+   reopen, but a real sink's durable acknowledgement,
    cross-system end-to-end proof, and record-library URI resolution with
    verified bytes remain open. No transport until duplicate/no-send loss is
    specified and tested end to end.
