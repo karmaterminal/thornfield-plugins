@@ -53,7 +53,11 @@ source-, run-, tick- and binding-bound pending record before any send;
 `retry_pending` reopens it and sends the same saved outputs and keys without
 receiving or inferring again. The injected `settle_pending` requires durable
 sink receipts for every saved key and payload digest, then durably records a
-settled sidecar. Pending and settled records remain the local election ledger;
+settled sidecar. A no-replace, source/run/tick-indexed election record is
+persisted in the custody directory before the pending record; if custody is
+interrupted there, the tick blocks for manual recovery rather than being
+re-elected at the same or a different path in that directory. These records remain
+the local election ledger;
 the next tick uses a distinct path only after the prior tick is settled. A real
 sink must deduplicate keys and refuse the same key with different payload bytes.
 Neither

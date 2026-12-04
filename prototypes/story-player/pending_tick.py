@@ -144,11 +144,39 @@ def _decode(source: Timeline, invocation: Invocation, raw: bytes) -> PendingTick
 
 def load_pending(source: Timeline, invocation: Invocation, path: Path) -> PendingTick:
     """Reopen exact saved outputs; refuse stale identity or changed authorization."""
-    return _decode(source, invocation, Path(path).read_bytes())
+    path = Path(path)
+    raw = path.read_bytes()
+    pending = _decode(source, invocation, raw)
+    _validate_election(path, pending, raw)
+    return pending
 
 
 def _settled_path(path: Path) -> Path:
     return path.with_name(path.name + ".settled")
+
+
+def _elected_path(path: Path, source_sha256: str, run_id: str, tick: int) -> Path:
+    identity = json.dumps([source_sha256, run_id, tick], ensure_ascii=False,
+                          separators=(",", ":")).encode("utf-8")
+    return path.parent / (".elected-" + hashlib.sha256(identity).hexdigest())
+
+
+def _election_record(pending: PendingTick, raw: bytes) -> bytes:
+    body = {"version": 1, "source_id": pending.source_id,
+            "source_sha256": pending.source_sha256, "run_id": pending.run_id,
+            "tick": pending.tick, "pending_sha256": hashlib.sha256(raw).hexdigest()}
+    return (json.dumps(body, ensure_ascii=False, sort_keys=True,
+                       separators=(",", ":")) + "\n").encode("utf-8")
+
+
+def _validate_election(path: Path, pending: PendingTick, raw: bytes) -> None:
+    try:
+        elected_raw = _elected_path(path, pending.source_sha256,
+                                    pending.run_id, pending.tick).read_bytes()
+    except OSError as exc:
+        raise TimelineError("election custody is missing") from exc
+    if elected_raw != _election_record(pending, raw):
+        raise TimelineError("election does not match pending custody")
 
 
 def _settled_body(pending: PendingTick, raw: bytes) -> dict:
@@ -199,7 +227,10 @@ def prepare_tick(
 ) -> PendingTick:
     """Elect exactly once and durably save before any caller may send."""
     _validate(source, take, invocation)
-    if Path(path).exists() or _settled_path(Path(path)).exists():
+    elected = _elected_path(Path(path), source.sha256, invocation.run_id,
+                            invocation.tick)
+    if (Path(path).exists() or elected.exists()
+        or _settled_path(Path(path)).exists()):
         raise TimelineError("pending tick already exists; retry it instead")
     inputs = []
     for binding in invocation.listen:
@@ -218,6 +249,9 @@ def prepare_tick(
                           invocation.listen, invocation.sing, take, after, deliveries)
     raw = _encode(pending)
     _decode(source, invocation, raw)
+    # The marker is an independent no-replace election index. A crash between
+    # this write and pending publication blocks recovery rather than re-electing.
+    _atomic_create(elected, _election_record(pending, raw))
     _atomic_create(Path(path), raw)
     return pending
 
@@ -228,6 +262,7 @@ def retry_pending(source: Timeline, invocation: Invocation, path: Path, *,
     path = Path(path)
     raw = path.read_bytes()
     pending = _decode(source, invocation, raw)
+    _validate_election(path, pending, raw)
     if _settled_path(path).exists():
         _validate_settled(path, pending, raw)
         return pending.after
@@ -247,6 +282,7 @@ def settle_pending(source: Timeline, invocation: Invocation, path: Path,
     path = Path(path)
     raw = path.read_bytes()
     pending = _decode(source, invocation, raw)
+    _validate_election(path, pending, raw)
     expected = tuple(DeliveryReceipt(d.key, delivery_payload_sha256(d))
                      for d in pending.deliveries)
     if (not isinstance(receipts, tuple)

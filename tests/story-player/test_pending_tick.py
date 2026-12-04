@@ -74,6 +74,24 @@ class PendingTickTests(unittest.TestCase):
                              receive=lambda *_: self.fail("received after lost pending"),
                              infer=lambda *_: self.fail("inferred after lost pending"))
 
+    def test_lost_unsettled_pending_refuses_re_election(self):
+        source, invocation = fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pending.json"
+            prepare_tick(source, start_timeline(source), invocation, path,
+                         receive=lambda *_: (),
+                         infer=lambda frame: (Record(frame.tick, "action", "step"),))
+            path.unlink()  # An uncertain send could already be at the sink.
+            with self.assertRaisesRegex(TimelineError, "already exists"):
+                prepare_tick(source, start_timeline(source), invocation, path,
+                             receive=lambda *_: self.fail("received again"),
+                             infer=lambda *_: self.fail("inferred again"))
+            with self.assertRaisesRegex(TimelineError, "already exists"):
+                prepare_tick(source, start_timeline(source), invocation,
+                             Path(tmp) / "different-path.json",
+                             receive=lambda *_: self.fail("received via alternate path"),
+                             infer=lambda *_: self.fail("inferred via alternate path"))
+
     def test_tampered_settlement_refuses_reopen_without_sending(self):
         source, invocation = fixture()
         with tempfile.TemporaryDirectory() as tmp:
@@ -152,7 +170,7 @@ class PendingTickTests(unittest.TestCase):
                 prepare_tick(source, start_timeline(source), invocation, path,
                              receive=lambda *_: (),
                              infer=lambda frame: (Record(frame.tick, "action", "step"),))
-            self.assertEqual(order, ["fsync-file", "link", "fsync-dir"])
+            self.assertEqual(order, ["fsync-file", "link", "fsync-dir"] * 2)
 
     def test_racing_record_is_never_replaced(self):
         source, invocation = fixture()
@@ -167,7 +185,8 @@ class PendingTickTests(unittest.TestCase):
                 prepare_tick(source, start_timeline(source), invocation, path,
                              receive=lambda *_: (), infer=competing_infer)
             self.assertEqual(path.read_bytes(), b"another election")
-            self.assertEqual(sorted(os.listdir(tmp)), ["pending.json"])
+            self.assertEqual(len(list(Path(tmp).glob(".elected-*"))), 1)
+            self.assertTrue(path.exists())
 
     def test_non_ascii_take_reopens_with_canonical_byte_size(self):
         source, invocation = fixture()
