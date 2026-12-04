@@ -26,6 +26,20 @@ class PendingTick:
     deliveries: tuple[Delivery, ...]
 
 
+@dataclass(frozen=True)
+class DeliveryReceipt:
+    """A trusted sink's durable acknowledgement of exact delivered bytes."""
+    key: str
+    payload_sha256: str
+
+
+def delivery_payload_sha256(delivery: Delivery) -> str:
+    payload = {"channel": delivery.channel, "record": _record(delivery.record)}
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                     separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
 def _key(source: Timeline, run_id: str, tick: int, index: int) -> str:
     # Length-delimited canonical JSON avoids delimiter collisions in run IDs.
     identity = json.dumps(["thornfield.delivery.v1", source.id, run_id, tick, index],
@@ -133,6 +147,32 @@ def load_pending(source: Timeline, invocation: Invocation, path: Path) -> Pendin
     return _decode(source, invocation, Path(path).read_bytes())
 
 
+def _settled_path(path: Path) -> Path:
+    return path.with_name(path.name + ".settled")
+
+
+def _settled_body(pending: PendingTick, raw: bytes) -> dict:
+    return {
+        "version": 1, "source_id": pending.source_id, "run_id": pending.run_id,
+        "tick": pending.tick, "pending_sha256": hashlib.sha256(raw).hexdigest(),
+        "receipts": [{"key": d.key, "payload_sha256": delivery_payload_sha256(d)}
+                     for d in pending.deliveries],
+    }
+
+
+def _validate_settled(path: Path, pending: PendingTick, raw: bytes) -> None:
+    settled_raw = _settled_path(path).read_bytes()
+    if not 1 <= len(settled_raw) <= 4 * 1024 * 1024:
+        raise TimelineError("invalid settled tick bytes")
+    try:
+        saved = json.loads(settled_raw, object_pairs_hook=_strict_pairs)
+    except (UnicodeError, ValueError, TypeError, RecursionError) as exc:
+        raise TimelineError("invalid settled tick") from exc
+    if (not isinstance(saved, dict) or type(saved.get("version")) is not int
+        or saved != _settled_body(pending, raw)):
+        raise TimelineError("settled tick does not match pending custody")
+
+
 def _atomic_create(path: Path, raw: bytes) -> None:
     """Publish once; never replace a conflicting or already-sent pending record."""
     path = Path(path)
@@ -159,7 +199,7 @@ def prepare_tick(
 ) -> PendingTick:
     """Elect exactly once and durably save before any caller may send."""
     _validate(source, take, invocation)
-    if Path(path).exists():
+    if Path(path).exists() or _settled_path(Path(path)).exists():
         raise TimelineError("pending tick already exists; retry it instead")
     inputs = []
     for binding in invocation.listen:
@@ -185,7 +225,40 @@ def prepare_tick(
 def retry_pending(source: Timeline, invocation: Invocation, path: Path, *,
                   send: Callable[[Delivery], None]) -> TimelineTake:
     """Retry saved deliveries only. The sink MUST deduplicate stable keys."""
-    pending = load_pending(source, invocation, path)
+    path = Path(path)
+    raw = path.read_bytes()
+    pending = _decode(source, invocation, raw)
+    if _settled_path(path).exists():
+        _validate_settled(path, pending, raw)
+        return pending.after
     for delivery in pending.deliveries:
         send(delivery)
+    return pending.after
+
+
+def settle_pending(source: Timeline, invocation: Invocation, path: Path,
+                   receipts: tuple[DeliveryReceipt, ...]) -> TimelineTake:
+    """Record complete sink custody; keep the pending election permanently.
+
+    Only a trusted adapter may supply durable sink receipts. A callback return
+    or an uncertain HTTP acknowledgement is not a receipt. No archive/delete
+    operation is exposed: both records remain the local election ledger.
+    """
+    path = Path(path)
+    raw = path.read_bytes()
+    pending = _decode(source, invocation, raw)
+    expected = tuple(DeliveryReceipt(d.key, delivery_payload_sha256(d))
+                     for d in pending.deliveries)
+    if (not isinstance(receipts, tuple)
+        or any(type(receipt) is not DeliveryReceipt for receipt in receipts)
+        or receipts != expected):
+        raise TimelineError("incomplete or conflicting delivery receipts")
+    settled = _settled_path(path)
+    if settled.exists():
+        _validate_settled(path, pending, raw)
+        return pending.after
+    body = _settled_body(pending, raw)
+    record = (json.dumps(body, ensure_ascii=False, sort_keys=True,
+                         separators=(",", ":")) + "\n").encode("utf-8")
+    _atomic_create(settled, record)
     return pending.after

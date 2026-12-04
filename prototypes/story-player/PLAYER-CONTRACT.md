@@ -51,9 +51,15 @@ emit each output with a deterministic delivery key. Its save callback is not
 durable custody. The separate local `pending_tick.prepare_tick` writes a
 source-, run-, tick- and binding-bound pending record before any send;
 `retry_pending` reopens it and sends the same saved outputs and keys without
-receiving or inferring again. A real sink must deduplicate those keys. Neither
+receiving or inferring again. The injected `settle_pending` requires durable
+sink receipts for every saved key and payload digest, then durably records a
+settled sidecar. Pending and settled records remain the local election ledger;
+the next tick uses a distinct path only after the prior tick is settled. A real
+sink must deduplicate keys and refuse the same key with different payload bytes.
+Neither
 path owns a clock, queue, Temporal worker, code-agent session, or Canticle
-transport. The pending path has no completion/settlement ledger: a caller must
+transport. The local sidecar does not prove a real sink's acknowledgement: the
+trusted adapter and its durable receipt contract remain open. A caller must
 not delete and re-elect a tick after an uncertain send.
 
 No-answer is an input event too: at a juncture the declared default is applied
@@ -78,9 +84,11 @@ and broadcast shape, while keeping its existing owner and station untouched.
 
 1. **Now:** source/take boundary and injected workload adapter; offline tests.
 2. **In progress:** the local pending-tick file and crash/retry tests prove
-   save-before-send and stable replay. Completion/settlement custody and
-   record-library URI resolution with verified bytes remain open. No transport
-   until duplicate/no-send loss is specified and tested end to end.
+   save-before-send and stable replay. An injected settlement sidecar tests
+   complete receipts and local reopen, but a durable sink acknowledgement,
+   cross-system end-to-end proof, and record-library URI resolution with
+   verified bytes remain open. No transport until duplicate/no-send loss is
+   specified and tested end to end.
 3. **Then:** a real Temporal/ghost-action invocation and a code-agent plugin
    canary. Prove its model sees the frame, reasons over a rule, and cannot
    publish outside declared, authorized bindings.

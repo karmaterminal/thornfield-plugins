@@ -56,23 +56,32 @@ save-before-send with deterministic delivery keys. Run
 it is not a Temporal worker, a live Canticle sender, or a durable retry outbox.
 
 `pending_tick.py` is the separate local custody path for workorder #22. Use one
-stable pending-file path per run (not one path per tick): `prepare_tick` receives
+stable, distinct pending-file path per run and tick: `prepare_tick` receives
 and infers once, validates the source/run/tick and explicit bindings, then
 atomically creates a versioned record containing both take states and the exact
 deliveries. It fsyncs the file and parent directory before returning. Only
 then may the caller call `retry_pending` to send those saved deliveries.
 Retry never receives or infers; a failed send leaves the same file and keys.
-Do not prepare the next tick while this file exists. The caller must explicitly
-settle/archive a completed pending record before advancing, and the sink
-**must deduplicate** `thornfield.delivery.v1:sha256:...` keys. Keys bind exact
-source identity, run, tick and output index; they do not depend on generated
-text. `load_pending` refuses changed invocation bindings, source, run, tick,
+Do not prepare the next tick until this one is settled. The injected
+`settle_pending` path requires one trusted, durable sink receipt per saved
+delivery, each binding its stable key to the SHA-256 of the canonical channel
+and record bytes. An uncertain send or callback return is not a receipt: retry
+the identical pending deliveries or query the sink before settling. Settlement
+atomically creates a `.settled` sidecar bound to the pending bytes; both files
+remain as the local election ledger, with no delete/archive API. On reopen,
+`retry_pending` validates a settled record and returns the saved take without
+sending again. A real sink **must deduplicate**
+`thornfield.delivery.v1:sha256:...` keys and reject the same key with different
+payload bytes. Keys bind exact source identity, run, tick and output index;
+they do not depend on generated text. `load_pending` refuses changed invocation
+bindings, source, run, tick,
 corrupt bytes and inconsistent saved take/delivery data before any send.
 The envelope SHA-256 detects accidental corruption, not malicious replacement
 by someone with write access to the pending file. Keep that file in a protected
-local state directory. This prototype has no completion marker, transport,
-authorization service, scheduler, or live encounter; it is an at-least-once
-local retry contract with injected callbacks. Run
+local state directory. The local settlement record is not proof that an actual
+sink durably accepted the bytes; that adapter and its receipt contract remain
+unimplemented. This prototype has no transport, authorization service,
+scheduler, or live encounter. Run
 `python3 tests/story-player/test_pending_tick.py -v`.
 
 `timeline.py` adds a separate, exact-byte `thornfield.timeline.v1` source with

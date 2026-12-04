@@ -10,7 +10,8 @@ from unittest.mock import patch
 import hashlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "prototypes/story-player"))
-from pending_tick import load_pending, prepare_tick, retry_pending
+from pending_tick import (DeliveryReceipt, delivery_payload_sha256, load_pending,
+                          prepare_tick, retry_pending, settle_pending)
 from timeline import (Record, TimelineError, advance_timeline, dump_timeline_take,
                       read_timeline, start_timeline)
 from workload import Binding, Invocation
@@ -34,6 +35,63 @@ def fixture():
 
 
 class PendingTickTests(unittest.TestCase):
+    def test_uncertain_ack_keeps_election_until_all_payload_receipts_settle(self):
+        source, invocation = fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pending.json"
+            pending = prepare_tick(source, start_timeline(source), invocation, path,
+                                   receive=lambda *_: (), infer=lambda frame: (
+                                       Record(frame.tick, "action", "step"),
+                                       Record(frame.tick, "smoke", "blue")))
+            receipts = tuple(DeliveryReceipt(d.key, delivery_payload_sha256(d))
+                             for d in pending.deliveries)
+            saved = path.read_bytes()
+            with self.assertRaises(TimelineError):
+                settle_pending(source, invocation, path, receipts[:1])
+            self.assertFalse((Path(tmp) / "pending.json.settled").exists())
+            # A lost acknowledgement must replay the original election.
+            replay = []
+            retry_pending(source, invocation, path, send=replay.append)
+            self.assertEqual(replay, list(pending.deliveries))
+            wrong = (receipts[0], DeliveryReceipt(receipts[1].key, "0" * 64))
+            with self.assertRaises(TimelineError):
+                settle_pending(source, invocation, path, wrong)
+            self.assertEqual(settle_pending(source, invocation, path, receipts), pending.after)
+            self.assertEqual(settle_pending(source, invocation, path, receipts), pending.after)
+            self.assertEqual(path.read_bytes(), saved)
+            self.assertTrue((Path(tmp) / "pending.json.settled").exists())
+            # Reopen after settlement never sends or infers again.
+            self.assertEqual(retry_pending(source, invocation, path,
+                                           send=lambda *_: self.fail("resent settled tick")),
+                             pending.after)
+            with self.assertRaises(TimelineError):
+                prepare_tick(source, start_timeline(source), invocation, path,
+                             receive=lambda *_: self.fail("received twice"),
+                             infer=lambda *_: self.fail("inferred twice"))
+            path.unlink()
+            with self.assertRaises(TimelineError):
+                prepare_tick(source, start_timeline(source), invocation, path,
+                             receive=lambda *_: self.fail("received after lost pending"),
+                             infer=lambda *_: self.fail("inferred after lost pending"))
+
+    def test_tampered_settlement_refuses_reopen_without_sending(self):
+        source, invocation = fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pending.json"
+            pending = prepare_tick(source, start_timeline(source), invocation, path,
+                                   receive=lambda *_: (),
+                                   infer=lambda frame: (Record(frame.tick, "action", "step"),))
+            receipts = tuple(DeliveryReceipt(d.key, delivery_payload_sha256(d))
+                             for d in pending.deliveries)
+            settle_pending(source, invocation, path, receipts)
+            settled = Path(tmp) / "pending.json.settled"
+            body = json.loads(settled.read_bytes())
+            body["receipts"][0]["payload_sha256"] = "0" * 64
+            settled.write_text(json.dumps(body))
+            with self.assertRaises(TimelineError):
+                retry_pending(source, invocation, path,
+                              send=lambda *_: self.fail("sent past corrupt settlement"))
+
     def test_unreopenable_take_is_refused_before_save(self):
         source, invocation = fixture()
         empty = advance_timeline(
