@@ -11,7 +11,8 @@ import hashlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "prototypes/story-player"))
 from pending_tick import load_pending, prepare_tick, retry_pending
-from timeline import Record, TimelineError, read_timeline, start_timeline
+from timeline import (Record, TimelineError, advance_timeline, dump_timeline_take,
+                      read_timeline, start_timeline)
 from workload import Binding, Invocation
 
 
@@ -33,6 +34,45 @@ def fixture():
 
 
 class PendingTickTests(unittest.TestCase):
+    def test_unreopenable_take_is_refused_before_save(self):
+        source, invocation = fixture()
+        empty = advance_timeline(
+            source, start_timeline(source), listen=(),
+            infer=lambda frame: (Record(frame.tick, "action", ""),),
+        )
+        # The canonical take is one byte over its 1 MiB read limit. The
+        # pending envelope must not admit it by dropping the terminal LF.
+        text = "b" * (1024 * 1024 - len(dump_timeline_take(empty)) + 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pending.json"
+            with self.assertRaises(TimelineError):
+                prepare_tick(source, start_timeline(source), invocation, path,
+                             receive=lambda *_: (),
+                             infer=lambda frame: (Record(frame.tick, "action", text),))
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_output_restamped_to_earlier_tick_refuses_before_send(self):
+        source, first = fixture()
+        before = advance_timeline(source, start_timeline(source), listen=(),
+                                  infer=lambda frame: ())
+        invocation = Invocation(first.run_id, source.id, 1, first.listen, first.sing)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pending.json"
+            prepare_tick(source, before, invocation, path,
+                         receive=lambda *_: (),
+                         infer=lambda frame: (Record(frame.tick, "action", "t1"),))
+            envelope = json.loads(path.read_bytes())
+            body = envelope["body"]
+            body["after"]["sung"][-1]["tick"] = 0
+            body["deliveries"][0]["record"]["tick"] = 0
+            canonical = json.dumps(body, ensure_ascii=False, sort_keys=True,
+                                   separators=(",", ":")).encode()
+            envelope["sha256"] = hashlib.sha256(canonical).hexdigest()
+            path.write_text(json.dumps(envelope))
+            with self.assertRaises(TimelineError):
+                retry_pending(source, invocation, path,
+                              send=lambda *_: self.fail("sent re-stamped output"))
+
     def test_file_and_directory_fsync_precede_return(self):
         source, invocation = fixture()
         with tempfile.TemporaryDirectory() as tmp:

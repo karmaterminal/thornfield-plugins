@@ -41,6 +41,12 @@ def _record(value: Record) -> dict:
     return {"tick": value.tick, "stream": value.stream, "text": value.text}
 
 
+def _canonical_take_bytes(value: dict) -> bytes:
+    # Match timeline.dump_timeline_take exactly, including its terminal LF.
+    return (json.dumps(value, ensure_ascii=False, sort_keys=True,
+                       separators=(",", ":")) + "\n").encode("utf-8")
+
+
 def _encode(pending: PendingTick) -> bytes:
     body = {
         "version": 1, "source_id": pending.source_id,
@@ -94,12 +100,8 @@ def _decode(source: Timeline, invocation: Invocation, raw: bytes) -> PendingTick
         if (body["listen"] != [_binding(b) for b in invocation.listen]
             or body["sing"] != [_binding(b) for b in invocation.sing]):
             raise TimelineError("pending-tick binding mismatch")
-        before = load_timeline_take(source, json.dumps(
-            body["before"], ensure_ascii=False, separators=(",", ":")
-        ).encode("utf-8"))
-        after = load_timeline_take(source, json.dumps(
-            body["after"], ensure_ascii=False, separators=(",", ":")
-        ).encode("utf-8"))
+        before = load_timeline_take(source, _canonical_take_bytes(body["before"]))
+        after = load_timeline_take(source, _canonical_take_bytes(body["after"]))
         _validate(source, before, invocation)
         if (after.next_tick != before.next_tick + 1
             or after.listened[:len(before.listened)] != before.listened
