@@ -208,7 +208,16 @@ The helper runs OpenSSH on demand against the named switch using the SSH configu
 keys or agent already available to that process. It prints RouterOS replies, including
 interface names, MAC addresses, VLAN membership and device identifiers, to the calling
 session. The client may send this output to its inference provider. The helper keeps
-no inventory or logs. Installing the plugin starts no process.
+no inventory or logs. Installing the plugin starts no process. Script, scheduler, Netwatch,
+API and SNMP inventories select specific metadata on the switch and discard unexpected replies.
+Names, IP addresses, owners, policies and schedules can appear in the transcript. The helper
+omits script source, event bodies, environment values, SNMP community names and passphrases.
+
+Applying the optional recipes can create switch scripts, scheduler entries or probes. A
+configured Discord sender delivers text to its configured destination. The SNMP poller reads
+interface metrics and the syslog receiver accepts selected events. The Collector forwards those
+signals to the metrics and log backends configured by the deployment. Remove the corresponding
+switch and collector configuration to stop them.
 
 When you request a change, the skill uses the configured account to edit the switch.
 With the optional SwOS tunnel, the jump host forwards HTTP to the specified switch.
