@@ -75,6 +75,24 @@ class PendingTickTests(unittest.TestCase):
             finally:
                 reopened.close()
 
+    def test_offline_driver_refuses_mismatched_lookup_receipt(self):
+        source, invocation = fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pending.json"
+            pending = prepare_tick(source, start_timeline(source), invocation, path,
+                                   receive=lambda *_: (), infer=lambda frame: (
+                                       Record(frame.tick, "action", "step"),))
+            sink = LocalDeliverySink(Path(tmp) / "sink.sqlite")
+            try:
+                wrong = DeliveryReceipt(pending.deliveries[0].key, "0" * 64)
+                with patch.object(sink, "receipt", return_value=wrong), \
+                     patch.object(sink, "put", side_effect=AssertionError("put")):
+                    with self.assertRaisesRegex(TimelineError, "does not bind"):
+                        drive_local_pending(source, invocation, path, sink)
+                self.assertFalse(path.with_name("pending.json.settled").exists())
+            finally:
+                sink.close()
+
     def test_durable_local_sink_recovers_uncertain_ack_and_refuses_conflict(self):
         source, invocation = fixture()
         with tempfile.TemporaryDirectory() as tmp:
