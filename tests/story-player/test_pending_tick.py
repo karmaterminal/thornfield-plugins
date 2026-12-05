@@ -12,7 +12,7 @@ import hashlib
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "prototypes/story-player"))
 from pending_tick import (DeliveryReceipt, delivery_payload_sha256, load_pending,
                           prepare_tick, retry_pending, settle_pending)
-from local_delivery_sink import LocalDeliverySink
+from local_delivery_sink import LocalDeliverySink, drive_local_pending
 from timeline import (Record, TimelineError, advance_timeline, dump_timeline_take,
                       read_timeline, start_timeline)
 from workload import Binding, Delivery, Invocation
@@ -36,6 +36,63 @@ def fixture():
 
 
 class PendingTickTests(unittest.TestCase):
+    def test_offline_driver_recovers_lost_ack_before_settlement(self):
+        source, invocation = fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pending.json"
+            sink_path = Path(tmp) / "sink.sqlite"
+            pending = prepare_tick(source, start_timeline(source), invocation, path,
+                                   receive=lambda *_: (), infer=lambda frame: (
+                                       Record(frame.tick, "action", "step"),
+                                       Record(frame.tick, "smoke", "blue")))
+
+            class LostFirstAck(LocalDeliverySink):
+                def put(self, delivery):
+                    receipt = super().put(delivery)
+                    raise OSError("acknowledgement lost")
+
+            sink = LostFirstAck(sink_path)
+            try:
+                with self.assertRaisesRegex(OSError, "acknowledgement lost"):
+                    drive_local_pending(source, invocation, path, sink)
+            finally:
+                sink.close()
+            self.assertFalse(path.with_name("pending.json.settled").exists())
+
+            reopened = LocalDeliverySink(sink_path)
+            try:
+                self.assertEqual(reopened.receipt(pending.deliveries[0]),
+                                 DeliveryReceipt(pending.deliveries[0].key,
+                                                 delivery_payload_sha256(pending.deliveries[0])))
+                self.assertEqual(drive_local_pending(source, invocation, path, reopened),
+                                 pending.after)
+                with patch.object(reopened, "receipt", side_effect=AssertionError("queried")), \
+                     patch.object(reopened, "put", side_effect=AssertionError("resent")):
+                    self.assertEqual(drive_local_pending(source, invocation, path, reopened),
+                                     pending.after)
+                self.assertEqual(reopened.connection.execute(
+                    "SELECT count(*) FROM deliveries").fetchone()[0], 2)
+            finally:
+                reopened.close()
+
+    def test_offline_driver_refuses_mismatched_lookup_receipt(self):
+        source, invocation = fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pending.json"
+            pending = prepare_tick(source, start_timeline(source), invocation, path,
+                                   receive=lambda *_: (), infer=lambda frame: (
+                                       Record(frame.tick, "action", "step"),))
+            sink = LocalDeliverySink(Path(tmp) / "sink.sqlite")
+            try:
+                wrong = DeliveryReceipt(pending.deliveries[0].key, "0" * 64)
+                with patch.object(sink, "receipt", return_value=wrong), \
+                     patch.object(sink, "put", side_effect=AssertionError("put")):
+                    with self.assertRaisesRegex(TimelineError, "does not bind"):
+                        drive_local_pending(source, invocation, path, sink)
+                self.assertFalse(path.with_name("pending.json.settled").exists())
+            finally:
+                sink.close()
+
     def test_durable_local_sink_recovers_uncertain_ack_and_refuses_conflict(self):
         source, invocation = fixture()
         with tempfile.TemporaryDirectory() as tmp:

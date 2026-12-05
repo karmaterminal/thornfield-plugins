@@ -92,6 +92,13 @@ authorization service,
 scheduler, or live encounter. Run
 `python3 tests/story-player/test_pending_tick.py -v`.
 
+The offline `drive_local_pending` specimen exercises the caller boundary:
+it reopens pending custody, asks the SQLite sink for an exact stored-payload
+receipt before attempting a put, settles only after all receipts match, and
+does not contact the sink again after valid settlement. A lost acknowledgement
+is recovered by lookup after reopening the SQLite file. This is still local
+proof only; it does not make Canticle's current outbox a durable TX1 sink.
+
 `timeline.py` adds a separate, exact-byte `thornfield.timeline.v1` source with
 named `listen` and `sing` streams and integer ticks. A caller explicitly
 advances each tick, supplies authorized listen-in records, and provides the
