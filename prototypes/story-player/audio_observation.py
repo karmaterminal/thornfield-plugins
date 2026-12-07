@@ -6,7 +6,11 @@ or claims that a model received the audio waveform.
 """
 import hashlib
 import json
+import os
+import selectors
 import subprocess
+import tempfile
+import time
 
 import numpy as np
 
@@ -17,6 +21,7 @@ class AudioError(ValueError):
 
 SAMPLE_RATE = 16000
 BIN_SECONDS = 4
+MAX_DECODE_BYTES = SAMPLE_RATE * 300 * 4
 
 
 def observe_pcm(samples: np.ndarray, source_sha256: str) -> dict:
@@ -49,17 +54,44 @@ def observe_pcm(samples: np.ndarray, source_sha256: str) -> dict:
 def observe_mp3(raw: bytes) -> dict:
     if not isinstance(raw, bytes) or not 1 <= len(raw) <= 20 * 1024 * 1024:
         raise AudioError("invalid MP3 bytes")
+    # Feed a bounded input file, then read decoded PCM in bounded chunks. Using
+    # subprocess.run(stdout=PIPE) would allocate the entire decoded stream before
+    # the five-minute check, even for a small, low-bitrate MP3.
     try:
-        result = subprocess.run(
-            ["ffmpeg", "-nostdin", "-v", "error", "-i", "pipe:0", "-f", "f32le",
-             "-ac", "1", "-ar", str(SAMPLE_RATE), "pipe:1"],
-            input=raw, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            timeout=30, check=False)
+        with tempfile.TemporaryFile() as source:
+            source.write(raw)
+            source.seek(0)
+            process = subprocess.Popen(
+                ["ffmpeg", "-nostdin", "-v", "error", "-i", "pipe:0", "-f", "f32le",
+                 "-ac", "1", "-ar", str(SAMPLE_RATE), "pipe:1"],
+                stdin=source, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            try:
+                chunks = []
+                size = 0
+                deadline = time.monotonic() + 30
+                with selectors.DefaultSelector() as selector:
+                    selector.register(process.stdout, selectors.EVENT_READ)
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0 or not selector.select(remaining):
+                            raise AudioError("audio decode unavailable")
+                        chunk = os.read(process.stdout.fileno(), min(65536, MAX_DECODE_BYTES + 1 - size))
+                        if not chunk:
+                            break
+                        size += len(chunk)
+                        if size > MAX_DECODE_BYTES:
+                            raise AudioError("audio decode failed or exceeded five minutes")
+                        chunks.append(chunk)
+                if process.wait(timeout=max(0, deadline - time.monotonic())) != 0 or not size:
+                    raise AudioError("audio decode failed or exceeded five minutes")
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                process.wait()
+                process.stdout.close()
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise AudioError("audio decode unavailable") from exc
-    if result.returncode != 0 or not result.stdout or len(result.stdout) > SAMPLE_RATE * 300 * 4:
-        raise AudioError("audio decode failed or exceeded five minutes")
-    return observe_pcm(np.frombuffer(result.stdout, dtype="<f4"), hashlib.sha256(raw).hexdigest())
+    return observe_pcm(np.frombuffer(b"".join(chunks), dtype="<f4"), hashlib.sha256(raw).hexdigest())
 
 
 def model_text(observation: dict) -> str:

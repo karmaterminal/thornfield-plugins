@@ -42,6 +42,18 @@ class AudioObservationTests(unittest.TestCase):
         with self.assertRaises(AudioError):
             observe_mp3(b"not an mp3")
 
+    def test_small_compressed_audio_cannot_expand_past_five_minutes(self):
+        # A low-bitrate source stays below the MP3 byte cap while its decoded
+        # PCM exceeds the limit. The decoder must refuse during streaming.
+        mp3 = subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+             "anullsrc=r=8000:cl=mono", "-t", "301", "-b:a", "8k",
+             "-f", "mp3", "pipe:1"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True).stdout
+        self.assertLess(len(mp3), 1024 * 1024)
+        with self.assertRaisesRegex(AudioError, "exceeded five minutes"):
+            observe_mp3(mp3)
+
 
 if __name__ == "__main__":
     unittest.main()
