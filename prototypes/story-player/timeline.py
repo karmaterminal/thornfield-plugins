@@ -219,7 +219,9 @@ def advance_timeline(source: Timeline, take: TimelineTake, *, listen: tuple[Reco
         raise TimelineError("invalid listen-in records")
     facts = dict(source.facts)
     choices = []
-    for juncture in source.junctures:
+    # Apply facts in timeline order, not the order junctures happen to appear
+    # in the authored JSON. Keep authored order for junctures on one tick.
+    for juncture in sorted(source.junctures, key=lambda item: item.tick):
         if juncture.tick > take.next_tick:
             continue
         records = listen if juncture.tick == take.next_tick else take.listened
