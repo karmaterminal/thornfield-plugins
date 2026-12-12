@@ -77,7 +77,9 @@ class Bridge:
 
     def _read_stderr(self):
         for line in self.proc.stderr:
-            self.errors.append(line)
+            with self.ready:
+                self.errors.append(line)
+                self.ready.notify_all()
 
     @property
     def stderr(self):
@@ -169,6 +171,12 @@ class Case(unittest.TestCase):
 
     def bridge(self, *targets, env=None):
         return Bridge(self, list(targets), env).start()
+
+    def assertStderr(self, bridge, pattern, timeout=5):
+        # The bridge writes a diagnostic before its answer, but stderr is read on another thread than the answer.
+        with bridge.ready:
+            bridge.ready.wait_for(lambda: re.search(pattern, bridge.stderr), timeout)
+        self.assertRegex(bridge.stderr, pattern)
 
     def assertNothingSent(self, box, bridge, secret=KEY_A):
         self.assertEqual(box.requests, [])
@@ -658,7 +666,7 @@ class Tools(Case):
         box = self.box(cert="a")
         bridge = self.bridge(self.target(box, cert="b"))
         self.assertEqual(list(bridge.tools()), ["nanokvm_targets"])
-        self.assertRegex(bridge.stderr, r"tools/list failed for box-a: SPKI pin mismatch")
+        self.assertStderr(bridge, r"tools/list failed for box-a: SPKI pin mismatch")
         inventory = json.loads(bridge.call("nanokvm_targets")["result"]["content"][0]["text"])
         self.assertEqual([entry["name"] for entry in inventory], ["box-a"])
         self.assertNothingSent(box, bridge)
@@ -686,7 +694,7 @@ class Tools(Case):
         bridge = self.bridge(self.target(a), self.target(b, name="box-b", key=KEY_B, cert="b"),
                              self.target(c, name="box-c", key=KEY_C))
         self.assertEqual(bridge.tools()["move_mouse"]["inputSchema"]["properties"]["target"]["enum"], ["box-a", "box-c"])
-        self.assertRegex(bridge.stderr, r"move_mouse on box-b has a different input schema from box-a; not listed there")
+        self.assertStderr(bridge, r"move_mouse on box-b has a different input schema from box-a; not listed there")
         self.assertRegex(bridge.error("move_mouse", target="box-b", mode="absolute", x=0.5, y=0.5), r"was not listed for box-b")
         self.assertEqual(b.executed, [])
         self.assertIn("result", bridge.call("move_mouse", target="box-c", mode="absolute", x=0.5, y=0.5))
@@ -696,7 +704,7 @@ class Tools(Case):
         dark = self.silent_box()
         bridge = self.bridge(self.target(live), self.target(dark, name="box-b"), env={"NANOKVM_TIMEOUT_MS": "400"})
         self.assertEqual(bridge.tools()["screenshot"]["inputSchema"]["properties"]["target"]["enum"], ["box-a"])
-        self.assertRegex(bridge.stderr, r"tools/list failed for box-b: remote deadline of 400 ms exceeded")
+        self.assertStderr(bridge, r"tools/list failed for box-b: remote deadline of 400 ms exceeded")
         started = time.monotonic()
         self.assertRegex(bridge.error("screenshot", target="box-b"), r"was not listed for box-b")
         self.assertLess(time.monotonic() - started, 0.3)
