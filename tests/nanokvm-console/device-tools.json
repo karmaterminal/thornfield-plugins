@@ -1,0 +1,207 @@
+[
+  {
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "button": {
+          "type": "string"
+        },
+        "clicks": {
+          "type": "integer"
+        },
+        "coordinateSpace": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "button"
+      ],
+      "type": "object"
+    },
+    "name": "click_mouse"
+  },
+  {
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "token": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "token"
+      ],
+      "type": "object"
+    },
+    "name": "media_session_close"
+  },
+  {
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "micSend": {
+          "type": "boolean"
+        },
+        "speakerReceive": {
+          "type": "boolean"
+        },
+        "ttlSeconds": {
+          "type": "integer"
+        },
+        "videoReceive": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "name": "media_session_create"
+  },
+  {
+    "inputSchema": {
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "name": "media_session_help"
+  },
+  {
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "token": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "token"
+      ],
+      "type": "object"
+    },
+    "name": "media_session_status"
+  },
+  {
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "coordinateSpace": {
+          "type": "string"
+        },
+        "deltaX": {
+          "type": "integer"
+        },
+        "deltaY": {
+          "type": "integer"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "type": "object"
+    },
+    "name": "move_mouse"
+  },
+  {
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "holdMs": {
+          "type": "integer"
+        },
+        "keys": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "null",
+            "array"
+          ]
+        }
+      },
+      "required": [
+        "keys"
+      ],
+      "type": "object"
+    },
+    "name": "press_keys"
+  },
+  {
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "h": {
+          "type": "integer"
+        },
+        "quality": {
+          "type": "integer"
+        },
+        "timeoutMs": {
+          "type": [
+            "null",
+            "integer"
+          ]
+        },
+        "w": {
+          "type": "integer"
+        },
+        "x": {
+          "type": "integer"
+        },
+        "y": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "name": "screenshot"
+  },
+  {
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "deltaY": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "deltaY"
+      ],
+      "type": "object"
+    },
+    "name": "scroll_mouse"
+  },
+  {
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "delayMs": {
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    "name": "type_text"
+  }
+]

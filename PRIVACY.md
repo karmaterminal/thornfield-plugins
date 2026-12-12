@@ -225,6 +225,46 @@ SwOS backups downloaded in the browser remain at the location you choose.
 Uninstalling removes the plugin. Switch settings, browser downloads, SSH configuration,
 and your client's transcript have their own lifetimes.
 
+## nanokvm-console
+
+nanokvm-console is one skill and one MCP server, `scripts/nanokvm-mcp`, which your client starts on
+your machine and talks to over stdio. It has no hooks and no background runs, and it keeps no state on
+disk.
+
+### What it reads
+
+- **Its targets file**, `~/.config/nanokvm/targets.json` or the file `NANOKVM_CONFIG` names, on every
+  call.
+- **Each box's API key file**, named in the targets file, at each request to that box. The key is sent
+  only to that box, in the `Authorization` header, after the box's certificate key has matched its pin.
+  It is never printed, logged or returned to the client.
+- **From each box**, over HTTPS: its tool list, and whatever the tools you call return. A screenshot is
+  an image of that machine's screen. It goes to your client, and from there, like the rest of the
+  conversation, to the inference provider.
+
+### What it writes, and where
+
+Nothing on your machine. On a box, it opens an MCP session and tries to delete it when your client
+closes the server, using only the key the session was opened with. A session it can't delete, or one
+left by a killed server, lasts until the box restarts. The tools you call act on the
+machine the box is attached to: they move its pointer, click, scroll, press keys and type text. The
+media tools, available only for a box whose entry names them, create WebRTC sessions on the box.
+
+### What leaves your machine, and to whom
+
+- **To each configured box**, and to no other host: the requests for the tools you call, with that
+  box's API key. The plugin never follows a redirect.
+- **To the inference provider, through your client**: the tool results, including screenshots and
+  anything typed through `type_text`, as part of your conversation.
+
+The plugin has no telemetry and contacts no service of ours.
+
+### How to delete it
+
+Uninstall the plugin: `/plugin uninstall nanokvm-console@thornfield-plugins`. Delete the targets file
+and the key files when you no longer need them, and regenerate the box's API key in its AI settings if
+a key file may have been copied.
+
 ## Changes and contact
 
 Changes to this policy are made in this file, and its history is the repository's git history.

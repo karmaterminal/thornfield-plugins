@@ -28,6 +28,7 @@ copilot plugin install learned-skills@thornfield-plugins
 | [causal-bug-proof](plugins/causal-bug-proof/) | Proves a bug's cause instead of guessing it: a fossil test that fails today, a traced code path and history, the smallest fix, and a revert that brings the failure back. Instructions only: no hooks, servers or background runs. |
 | [summon-human](plugins/summon-human/) | Lets an agent ask [frond-alarm](https://github.com/karmaterminal/frond-alarm) to phone figs, the Thornfield frond's human, and read what happened, using only the caller's GitHub token. For callers the alarm lists; a skill and a standard-library script, no hooks or servers. |
 | [mikrotik-switch](plugins/mikrotik-switch/) | Manage a CRS312 via RouterOS SSH or SwOS web access. Includes LACP, Safe Mode changes, scripting and Netwatch, API access, and SNMPv3/OTel monitoring. |
+| [nanokvm-console](plugins/nanokvm-console/) | A local MCP bridge to NanoKVM consoles: screenshot, mouse and keyboard for one or many boxes. Each box is pinned by its certificate's public key before anything is sent, and its API key stays in a private file. Media tools only when you name them. |
 
 ## Contributing
 

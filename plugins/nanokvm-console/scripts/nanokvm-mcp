@@ -1,0 +1,316 @@
+#!/usr/bin/env node
+'use strict';
+
+// A stdio MCP server that forwards a few tools to the MCP endpoints of NanoKVM boxes (NanoKVM-Go,
+// https://BOX/api/mcp). Each box is pinned by the SHA-256 of its certificate's public key, and its API
+// key is read from a private file at call time. Node's standard library only.
+//
+// The HTTP Agent receives a socket only after secureConnect and the SPKI check.
+// In particular, http.request cannot flush its queued headers before that callback.
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const tls = require('node:tls');
+const https = require('node:https');
+const crypto = require('node:crypto');
+const net = require('node:net');
+const readline = require('node:readline');
+
+const VERSION = '0.1.0';
+const DEFAULT_TOOLS = new Set(['screenshot', 'move_mouse', 'click_mouse', 'scroll_mouse', 'press_keys', 'type_text']);
+// The media tools are bridged only for a target that names them. NanoKVM-Go 0.2.6 removed speaker_read.
+const ALL_TOOLS = new Set([...DEFAULT_TOOLS, 'media_session_create', 'media_session_close', 'media_session_status', 'media_session_help']);
+// How a box makes its MCP API key: nag_mcp_ and 32 random bytes in unpadded base64url (NanoKVM-Go server/service/ai/config.go).
+const KEY_SHAPE = /^nag_mcp_[A-Za-z0-9_-]{43}$/;
+const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+const STATUS_ERRORS = {
+  401: (name) => `${name} rejected the API key (HTTP 401); compare the key file with the box's MCP settings`,
+  403: (name) => `${name} refused MCP access (HTTP 403); check that its MCP service is enabled`,
+};
+// Target name -> { id, target, keyHash }: the session this process opened on that box, with the SHA-256 of the
+// key it was opened with.
+const sessions = new Map();
+// Sessions this process opened and no longer uses (setup failed, or the target's entry changed): ended at exit.
+const retired = [];
+// Each HTTP request has one fixed deadline, from connect through the last response byte. Bytes the box
+// sends meanwhile (a slow handshake, SSE keep-alives) don't extend it: every call shares one serial queue.
+// Node runs a longer timer at once, so the deadline stops at the largest it can wait.
+const TIMEOUT_MS = /^[1-9][0-9]*$/.test(process.env.NANOKVM_TIMEOUT_MS || '') ? Math.min(Number(process.env.NANOKVM_TIMEOUT_MS), 2147483647) : 15000;
+let nextRemoteId = 1;
+// Tool name -> the boxes the last tools/list listed for it. Null until a listing; then a call goes only there.
+let listed = null;
+
+function config() {
+  const file = process.env.NANOKVM_CONFIG || path.join(os.homedir(), '.config/nanokvm/targets.json');
+  const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const entries = Array.isArray(raw) ? raw : raw.targets;
+  if (!Array.isArray(entries) || entries.length === 0) throw Error('targets config must contain a nonempty targets array');
+  const names = new Set();
+  return entries.map((entry) => {
+    if (!entry || typeof entry.name !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(entry.name) || names.has(entry.name)) throw Error('invalid or duplicate target name');
+    names.add(entry.name);
+    const url = new URL(entry.url);
+    if (url.protocol !== 'https:' || url.username || url.password || url.hash || url.search || url.pathname !== '/api/mcp') throw Error(`invalid URL for target ${entry.name}`);
+    const pin = entry.spki_sha256?.replace(/^sha256\/\//, '');
+    if (typeof pin !== 'string' || !/^[A-Za-z0-9+/]{43}=$/.test(pin) || Buffer.from(pin, 'base64').length !== 32) throw Error(`invalid SPKI pin for target ${entry.name}`);
+    if (typeof entry.key_file !== 'string' || !path.isAbsolute(entry.key_file)) throw Error(`invalid key_file for target ${entry.name}`);
+    const allow = entry.allow_tools === undefined ? [...DEFAULT_TOOLS] : entry.allow_tools;
+    if (!Array.isArray(allow) || allow.some((tool) => !ALL_TOOLS.has(tool))) throw Error(`invalid allow_tools for target ${entry.name}`);
+    // URL keeps an IPv6 literal's brackets in hostname; connections need the bare address.
+    return { name: entry.name, url, host: url.hostname.replace(/^\[(.*)\]$/, '$1'), port: Number(url.port || 443), pin, keyFile: entry.key_file, allow: new Set(allow) };
+  });
+}
+
+function readKey(target) {
+  // O_NOFOLLOW and fstat bind the check and read to the same file descriptor. O_NONBLOCK keeps a FIFO from
+  // blocking the open; fstat then refuses it.
+  let fd;
+  try { fd = fs.openSync(target.keyFile, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK); }
+  catch { throw Error(`unsafe or missing key file for target ${target.name}`); }
+  let token;
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0) throw Error(`unsafe key file for target ${target.name}`);
+    token = fs.readFileSync(fd, 'utf8');
+  } finally { fs.closeSync(fd); }
+  if (!KEY_SHAPE.test(token)) throw Error(`invalid key token for target ${target.name}: expected one NanoKVM MCP API key (nag_mcp_ and 43 base64url characters, no newline)`);
+  return token;
+}
+
+function pinnedAgent(target, sockets) {
+  const agent = new https.Agent({ keepAlive: false });
+  agent.createConnection = (_options, callback) => {
+    const socket = tls.connect({ host: target.host, port: target.port, rejectUnauthorized: false, servername: net.isIP(target.host) ? undefined : target.host });
+    sockets.add(socket);
+    let done = false;
+    const finish = (error, connected) => { if (!done) { done = true; callback(error, connected); } };
+    socket.once('error', (error) => finish(Error(`TLS connection failed for ${target.name}: ${error.code || error.message}`)));
+    socket.once('secureConnect', () => {
+      try {
+        const cert = socket.getPeerCertificate(true);
+        if (!cert?.raw) throw Error('missing peer certificate');
+        const key = crypto.X509Certificate ? new crypto.X509Certificate(cert.raw).publicKey : null;
+        if (!key) throw Error('cannot inspect peer public key');
+        const actual = crypto.createHash('sha256').update(key.export({ type: 'spki', format: 'der' })).digest('base64');
+        if (actual !== target.pin) throw Error(`SPKI pin mismatch for ${target.name}: expected ${target.pin}, received ${actual}`);
+        finish(null, socket);
+      } catch (error) { socket.destroy(); finish(error); }
+    });
+    return undefined;
+  };
+  return agent;
+}
+
+function fingerprint(key) { return crypto.createHash('sha256').update(key).digest('hex'); }
+
+// One HTTP request to the box: POST with a JSON-RPC message, or DELETE to end a session. With openedWith, the key
+// file must still hold the key that session was opened with, so a box never receives a key meant for another.
+function exchange(target, method, payload, session, openedWith) {
+  const key = readKey(target); // every HTTP request re-reads the local key file
+  if (openedWith && fingerprint(key) !== openedWith) throw Error(`the key file for ${target.name} holds another key now`);
+  const sockets = new Set();
+  const agent = pinnedAgent(target, sockets);
+  let timer;
+  return new Promise((resolve, reject) => {
+    const body = payload === undefined ? undefined : JSON.stringify(payload);
+    const headers = { 'Authorization': `Bearer ${key}` };
+    if (body !== undefined) Object.assign(headers, { 'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream', 'Content-Length': Buffer.byteLength(body) });
+    if (session) headers['Mcp-Session-Id'] = session;
+    const request = https.request({ hostname: target.host, port: target.port, path: target.url.pathname, method, headers, agent }, (response) => {
+      const chunks = [];
+      let size = 0;
+      response.on('data', (chunk) => { size += chunk.length; if (size > MAX_RESPONSE_BYTES) response.destroy(Error(`MCP response too large from ${target.name}: over 8 MiB; ask for a lower quality or a crop`)); else chunks.push(chunk); });
+      response.on('error', reject);
+      response.on('end', () => {
+        const status = response.statusCode;
+        if (status >= 300 && status < 400) return reject(Error(`redirect refused for ${target.name}: HTTP ${status}`));
+        // 404 is how the box's MCP SDK answers a session it doesn't know. Without a session, there is no endpoint.
+        if (status === 404) return reject(session ? Object.assign(Error(`session expired for ${target.name}`), { sessionExpired: true }) : Error(`${target.name} has no MCP endpoint at ${target.url.pathname} (HTTP 404)`));
+        if (STATUS_ERRORS[status]) return reject(Error(STATUS_ERRORS[status](target.name)));
+        if (status < 200 || status >= 300) return reject(Error(`remote HTTP ${status} for ${target.name}`));
+        resolve({ type: response.headers['content-type'] || '', body: Buffer.concat(chunks).toString('utf8'), session: response.headers['mcp-session-id'], keyHash: fingerprint(key) });
+      });
+    });
+    timer = setTimeout(() => {
+      const error = Error(`remote deadline of ${TIMEOUT_MS} ms exceeded for ${target.name}`);
+      for (const socket of sockets) socket.destroy();
+      request.destroy(error);
+      reject(error);
+    }, TIMEOUT_MS);
+    request.on('error', reject);
+    request.end(body);
+  }).finally(() => { clearTimeout(timer); for (const socket of sockets) socket.destroy(); agent.destroy(); });
+}
+
+function isObject(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
+
+// What keeps a response from being one well-formed JSON-RPC 2.0 response from an MCP server, or nothing. Every MCP
+// result is an object. The box's SDK (go-sdk v1.6.1) writes "2.0", one of result and error, and an error with an
+// integer code, and NanoKVM-Go's tools always return a result object.
+function malformation(message) {
+  const failed = message.error !== undefined && message.error !== null;
+  if (message.jsonrpc !== '2.0') return 'jsonrpc is not "2.0"';
+  // An "error" member counts as present even when it is null (JSON-RPC 2.0: never both members).
+  if ('result' in message && 'error' in message) return 'both a result and an error';
+  if (failed && !(isObject(message.error) && Number.isInteger(message.error.code))) return 'an error that is not an object with an integer code';
+  if (!failed && !('result' in message)) return 'no result and no error';
+  if (!failed && !isObject(message.result)) return 'a result that is not an object';
+  return undefined;
+}
+
+// The answer to a request is the JSON-RPC response with its id, as the JSON body or one SSE event; a request from
+// the box with the same id is not one. A reply without exactly one answer, or whose answer is malformed, says neither
+// that the box carried the request out nor that it failed. It is refused and never sent again, and for an input the
+// error says so.
+function decodeResponse(reply, target, payload) {
+  const refused = (what) => {
+    const unknown = payload.method === 'tools/call' ? `: the outcome of ${payload.params.name} is unknown; take a screenshot before acting again` : '';
+    return Error(`remote ${payload.method} for ${target.name} ${what}${unknown}`);
+  };
+  const messages = [];
+  try {
+    if (!reply.type.includes('text/event-stream')) { if (reply.body) messages.push(JSON.parse(reply.body)); }
+    else for (const event of reply.body.split(/\r?\n\r?\n/)) {
+      const data = event.split(/\r?\n/).filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trimStart()).join('\n');
+      if (data) messages.push(JSON.parse(data));
+    }
+  } catch { throw refused('returned malformed JSON'); }
+  const answers = messages.filter((message) => message?.id === payload.id && message.method === undefined);
+  if (answers.length === 0) throw refused('returned no response');
+  const fault = answers.length > 1 ? 'more than one response' : malformation(answers[0]);
+  if (fault) throw refused(`returned a malformed response (${fault})`);
+  return answers[0];
+}
+
+async function rpc(target, payload, session) {
+  const reply = await exchange(target, 'POST', payload, session);
+  return { value: payload.id === undefined ? null : decodeResponse(reply, target, payload), session: reply.session, keyHash: reply.keyHash };
+}
+
+// A session named in the reply to initialize is ended at exit unless setup completes, whatever the reply says.
+// (go-sdk closes the session itself when initialize fails; the DELETE then gets a 404, which is ignored.)
+async function initialize(target) {
+  const payload = { jsonrpc: '2.0', id: nextRemoteId++, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'nanokvm-console', version: VERSION } } };
+  const reply = await exchange(target, 'POST', payload);
+  const opened = reply.session ? { id: reply.session, target, keyHash: reply.keyHash } : null;
+  try {
+    if (!('result' in decodeResponse(reply, target, payload))) throw Error(`remote initialize failed for ${target.name}`);
+    if (!opened) throw Error(`remote omitted session id for ${target.name}`);
+    await rpc(target, { jsonrpc: '2.0', method: 'notifications/initialized' }, opened.id);
+  } catch (error) { if (opened) retired.push(opened); throw error; }
+  sessions.set(target.name, opened);
+  return opened.id;
+}
+
+async function remote(target, method, params) {
+  const cached = sessions.get(target.name);
+  const current = cached?.target.url.href === target.url.href && cached?.target.pin === target.pin;
+  if (cached && !current) { sessions.delete(target.name); retired.push(cached); }
+  let session = current ? cached.id : await initialize(target);
+  // Only HTTP 404 says the box no longer knows the session (it restarted): its MCP SDK answers an unknown
+  // Mcp-Session-Id with 404 before reading the request, so the request is sent once more on a new session.
+  // A JSON-RPC error answers the request itself, which the box may already have carried out: it is reported,
+  // never sent again. So is a reply decodeResponse refuses.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      // A well-formed answer has a result or an error, never both.
+      const answer = (await rpc(target, { jsonrpc: '2.0', id: nextRemoteId++, method, params }, session)).value;
+      if (!('result' in answer)) throw Error(`remote ${method} failed for ${target.name}: code ${answer.error.code}`);
+      return answer.result;
+    } catch (error) {
+      if (!error.sessionExpired || attempt === 1) throw error;
+      sessions.delete(target.name);
+      session = await initialize(target);
+    }
+  }
+}
+
+// A box keeps a session until it is deleted or the box restarts (NanoKVM-Go sets no idle timeout), so the
+// bridge tries to end its sessions when the client closes its input. Each is deleted with the entry it was
+// opened under (that URL, pin and key file) and only while the file still holds the same key; otherwise it
+// is left open. A box that doesn't answer costs one deadline.
+async function closeSessions() {
+  const open = [...sessions.values(), ...retired.splice(0)];
+  sessions.clear();
+  await Promise.all(open.map(({ id, target, keyHash }) => Promise.resolve().then(() => exchange(target, 'DELETE', undefined, id, keyHash)).catch(() => {})));
+}
+
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value && typeof value === 'object') return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}`;
+  return JSON.stringify(value ?? null);
+}
+
+async function listTools(targets) {
+  const local = { name: 'nanokvm_targets', description: 'List configured NanoKVM target names, hosts and SPKI pins.', inputSchema: { type: 'object', properties: {} } };
+  // Ask every box at once, each under its own deadline. A box that fails is listed for nothing: its schemas are
+  // unknown, and another box's schema says nothing about it. The local inventory tool is listed whatever happens.
+  const offers = await Promise.all(targets.map(async (target) => {
+    try {
+      const tools = (await remote(target, 'tools/list', {}))?.tools;
+      if (!Array.isArray(tools)) throw Error('tools/list returned no tools array');
+      return { target, tools };
+    } catch (error) {
+      process.stderr.write(`nanokvm-console: tools/list failed for ${target.name}: ${error.message}\n`);
+      return { target, tools: null };
+    }
+  }));
+  const names = [];
+  for (const { tools } of offers) for (const tool of tools || []) if (ALL_TOOLS.has(tool.name) && !names.includes(tool.name)) names.push(tool.name);
+  const exposed = [];
+  const next = new Map();
+  for (const name of names) {
+    // The schema comes from the first box, in config order, that offers and allows the tool. A box whose own
+    // schema differs is left out of this tool's targets rather than sent arguments shaped for another box.
+    const offering = offers.filter(({ target, tools }) => tools && target.allow.has(name) && tools.some((tool) => tool.name === name));
+    if (offering.length === 0) continue;
+    const schema = offering[0].tools.find((tool) => tool.name === name);
+    const shape = canonical(schema.inputSchema);
+    const matching = [];
+    for (const { target, tools } of offering) {
+      if (canonical(tools.find((tool) => tool.name === name).inputSchema) === shape) matching.push(target.name);
+      else process.stderr.write(`nanokvm-console: ${name} on ${target.name} has a different input schema from ${offering[0].target.name}; not listed there\n`);
+    }
+    next.set(name, new Set(matching));
+    exposed.push({ ...schema, inputSchema: { ...schema.inputSchema, type: 'object', properties: { ...schema.inputSchema?.properties, target: { type: 'string', enum: matching } }, required: [...new Set([...(schema.inputSchema?.required || []), 'target'])] } });
+  }
+  listed = next;
+  return [local, ...exposed];
+}
+
+async function handle(message) {
+  if (message.method === 'initialize') return { protocolVersion: '2025-03-26', capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'nanokvm-console', version: VERSION } };
+  if (message.method === 'notifications/initialized') return undefined;
+  if (message.method === 'ping') return {};
+  const targets = config();
+  if (message.method === 'tools/list') return { tools: await listTools(targets) };
+  if (message.method === 'tools/call') {
+    const name = message.params?.name;
+    if (name === 'nanokvm_targets') return { content: [{ type: 'text', text: JSON.stringify(targets.map((target) => ({ name: target.name, host: target.url.host, spki_sha256: target.pin }))) }] };
+    const args = message.params?.arguments || {};
+    const target = targets.find((candidate) => candidate.name === args.target);
+    if (!target) throw Error('unknown target');
+    if (!target.allow.has(name) || !ALL_TOOLS.has(name)) throw Error(`tool ${name} is not allowed for ${target.name}`);
+    if (listed && !listed.get(name)?.has(target.name)) throw Error(`tool ${name} was not listed for ${target.name}; list tools again once that box answers with the same schema`);
+    const { target: _ignored, ...remoteArgs } = args;
+    return await remote(target, 'tools/call', { name, arguments: remoteArgs });
+  }
+  throw Object.assign(Error(`method not found: ${message.method}`), { rpcCode: -32601 });
+}
+
+function reply(fields) { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...fields }) + '\n'); }
+
+const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+let chain = Promise.resolve();
+input.on('line', (line) => {
+  if (!line.trim()) return;
+  chain = chain.then(async () => {
+    let message;
+    try { message = JSON.parse(line); } catch { return reply({ id: null, error: { code: -32700, message: 'parse error' } }); }
+    if (!message || typeof message !== 'object' || Array.isArray(message)) return reply({ id: null, error: { code: -32600, message: 'invalid request' } });
+    if (typeof message.method !== 'string') return 'result' in message || 'error' in message ? undefined : reply({ id: message.id ?? null, error: { code: -32600, message: 'invalid request' } });
+    try { const result = await handle(message); if (message.id !== undefined) reply({ id: message.id, result: result ?? {} }); }
+    catch (error) { if (message.id !== undefined) reply({ id: message.id, error: { code: error.rpcCode ?? -32000, message: error.message } }); }
+  });
+});
+input.on('close', () => { chain = chain.then(closeSessions).catch(() => {}); });
