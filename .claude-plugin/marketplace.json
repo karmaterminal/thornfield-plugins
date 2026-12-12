@@ -70,6 +70,23 @@
         "snmp",
         "scripting"
       ]
+    },
+    {
+      "name": "nanokvm-console",
+      "source": "./plugins/nanokvm-console",
+      "description": "A local MCP bridge to NanoKVM consoles (NanoKVM-Go): screenshot, mouse and keyboard tools for one or many boxes. Each box is pinned by its certificate's public key, checked before any HTTP byte is sent; its API key is read from a private file at call time. Media tools only when you name them. Ships no addresses or keys.",
+      "version": "0.1.0",
+      "license": "MIT",
+      "category": "development",
+      "homepage": "https://github.com/karmaterminal/thornfield-plugins/tree/main/plugins/nanokvm-console",
+      "tags": [
+        "nanokvm",
+        "kvm",
+        "console",
+        "mcp",
+        "remote-control",
+        "hid"
+      ]
     }
   ]
 }
