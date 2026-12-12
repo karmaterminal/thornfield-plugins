@@ -534,6 +534,15 @@ class Envelopes(Case):
                 self.refused("returned a malformed response (both a result and an error)",
                              envelope={"jsonrpc": "2.0", "result": result, "error": {"code": -32603, "message": "failed"}})
 
+    def test_a_result_and_a_null_error_in_json(self):
+        # 🪨's case on #30: a result beside "error": null was taken as success. Both members present is malformed.
+        self.refused("returned a malformed response (both a result and an error)", ["json"],
+                     envelope={"jsonrpc": "2.0", "result": {"content": []}, "error": None})
+
+    def test_a_result_and_a_null_error_in_sse(self):
+        self.refused("returned a malformed response (both a result and an error)", ["sse"],
+                     envelope={"jsonrpc": "2.0", "result": {"content": []}, "error": None})
+
     def test_an_error_that_is_not_an_object_with_an_integer_code(self):
         for error in ("failed", 0, False, [], {"message": "failed"}, {"code": "-32603", "message": "failed"},
                       {"code": 1.5, "message": "failed"}):

@@ -150,7 +150,8 @@ function isObject(value) { return value !== null && typeof value === 'object' &&
 function malformation(message) {
   const failed = message.error !== undefined && message.error !== null;
   if (message.jsonrpc !== '2.0') return 'jsonrpc is not "2.0"';
-  if (failed && 'result' in message) return 'both a result and an error';
+  // An "error" member counts as present even when it is null (JSON-RPC 2.0: never both members).
+  if ('result' in message && 'error' in message) return 'both a result and an error';
   if (failed && !(isObject(message.error) && Number.isInteger(message.error.code))) return 'an error that is not an object with an integer code';
   if (!failed && !('result' in message)) return 'no result and no error';
   if (!failed && !isObject(message.result)) return 'a result that is not an object';
