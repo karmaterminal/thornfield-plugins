@@ -32,6 +32,11 @@ CONSOLE_TOOLS = ["click_mouse", "move_mouse", "press_keys", "screenshot", "scrol
 CERTS = {}
 
 
+def unknown(tool):
+    """How an error ends when the box got the call but its reply doesn't say what became of it."""
+    return re.escape(f": the outcome of {tool} is unknown; take a screenshot before acting again") + "$"
+
+
 def setUpModule():
     if not NODE:
         if os.environ.get("CI"):
@@ -378,14 +383,16 @@ class Sessions(Case):
         bridge = self.bridge(self.target(box))
         bridge.tools()
         answer = bridge.call("click_mouse", target="box-a", button="left")
-        self.assertRegex(answer.get("error", {}).get("message", ""), r"remote tools/call for box-a returned no response", answer)
+        self.assertRegex(answer.get("error", {}).get("message", ""),
+                         r"remote tools/call for box-a returned no response" + unknown("click_mouse"), answer)
         self.assertEqual([m for m in box.methods() if m[1] == "tools/call"], [("POST", "tools/call")])
 
     def test_json_answer_to_another_request_is_an_error(self):
         box = self.box(json_responses=True, wrong_id=True)
         bridge = self.bridge(self.target(box))
         bridge.tools()
-        self.assertRegex(bridge.error("screenshot", target="box-a"), r"remote tools/call for box-a returned no response")
+        self.assertRegex(bridge.error("screenshot", target="box-a"),
+                         r"remote tools/call for box-a returned no response" + unknown("screenshot"))
 
     def test_server_request_with_the_same_id_is_not_taken_for_the_answer(self):
         box = self.box(request_first=True)
@@ -451,6 +458,23 @@ class Sessions(Case):
         self.assertIn(("DELETE", "session-1"), [(r.method, r.session) for r in box.requests])
         self.assertEqual(box.sessions, set())
 
+    def test_session_of_a_refused_or_failed_initialize_is_deleted_on_close(self):
+        # The SDK sends the session header before it knows the answer to initialize, so the box keeps a
+        # session even when the answer is an error or is refused.
+        for envelope, message in [({"jsonrpc": "2.0", "error": None},
+                                   r"remote initialize for box-a returned a malformed response \(no result and no error\)$"),
+                                  ({"jsonrpc": "2.0", "error": {"code": -32602, "message": "unsupported protocol version"}},
+                                   r"remote initialize failed for box-a$")]:
+            with self.subTest(envelope=envelope):
+                box = self.box(init_envelope=envelope)
+                bridge = self.bridge(self.target(box))
+                self.assertRegex(bridge.error("screenshot", target="box-a"), message)
+                self.assertEqual(bridge.close(), 0)
+                self.assertEqual(box.methods(), [("POST", "initialize"), ("DELETE", None)])
+                self.assertEqual(box.requests[-1].session, "session-1")
+                self.assertEqual(box.sessions, set())
+                self.assertEqual(box.executed, [])
+
     def test_session_of_a_replaced_entry_is_deleted_on_close(self):
         old = self.box()
         new = self.box(cert="b", api_key=KEY_B)
@@ -463,6 +487,72 @@ class Sessions(Case):
                          ("DELETE", "session-1", f"Bearer {KEY_A}"))
         self.assertEqual(new.requests[-1].method, "DELETE")
         self.assertEqual((old.sessions, new.sessions), (set(), set()))
+
+
+class Envelopes(Case):
+    """A reply to a tools/call whose answer is not one well-formed JSON-RPC 2.0 response says neither that the
+    box carried the input out nor that it failed. The bridge refuses it, never sends the input again, and
+    names the input so the operator looks at the screen before acting again."""
+
+    def refused(self, what, transports=("sse", "json"), **faults):
+        for transport in transports:
+            with self.subTest(transport=transport):
+                box = self.box(json_responses=transport == "json", **faults)
+                bridge = self.bridge(self.target(box))
+                bridge.tools()
+                answer = bridge.call("click_mouse", target="box-a", button="left")
+                self.assertNotIn("result", answer)
+                self.assertRegex(answer.get("error", {}).get("message", ""),
+                                 "^remote tools/call for box-a " + re.escape(what) + unknown("click_mouse"))
+                self.assertEqual(box.executed, [("click_mouse", {"button": "left"})])
+                self.assertEqual([m for m in box.methods() if m[1] == "tools/call"], [("POST", "tools/call")])
+                self.assertEqual(box.initializations, 1)
+
+    def test_null_error_without_a_result_in_json(self):
+        # The review's case: the call's id, "error": null and no result became a local "result": {}.
+        self.refused("returned a malformed response (no result and no error)", ["json"],
+                     envelope={"jsonrpc": "2.0", "error": None})
+
+    def test_null_error_without_a_result_in_sse(self):
+        self.refused("returned a malformed response (no result and no error)", ["sse"],
+                     envelope={"jsonrpc": "2.0", "error": None})
+
+    def test_neither_a_result_nor_an_error(self):
+        self.refused("returned a malformed response (no result and no error)", envelope={"jsonrpc": "2.0"})
+
+    def test_a_result_and_an_error(self):
+        for result in ({"content": []}, None):
+            with self.subTest(result=result):
+                self.refused("returned a malformed response (both a result and an error)",
+                             envelope={"jsonrpc": "2.0", "result": result, "error": {"code": -32603, "message": "failed"}})
+
+    def test_an_error_that_is_not_an_object_with_an_integer_code(self):
+        for error in ("failed", 0, False, [], {"message": "failed"}, {"code": "-32603", "message": "failed"},
+                      {"code": 1.5, "message": "failed"}):
+            with self.subTest(error=error):
+                self.refused("returned a malformed response (an error that is not an object with an integer code)",
+                             envelope={"jsonrpc": "2.0", "error": error})
+
+    def test_a_version_other_than_2_0(self):
+        result = {"content": [{"type": "text", "text": '{"ok":true}'}], "structuredContent": {"ok": True}}
+        for version in ({}, {"jsonrpc": "1.0"}, {"jsonrpc": 2.0}, {"jsonrpc": None}):
+            with self.subTest(version=version):
+                self.refused('returned a malformed response (jsonrpc is not "2.0")', envelope={**version, "result": result})
+
+    def test_a_result_that_is_not_an_object(self):
+        # Every MCP result is an object. A null one became the same local "result": {}.
+        for result in (None, [], "ok", True, 0):
+            with self.subTest(result=result):
+                self.refused("returned a malformed response (a result that is not an object)",
+                             envelope={"jsonrpc": "2.0", "result": result})
+
+    def test_a_second_answer_with_the_same_id(self):
+        # Only a stream can carry two. The first says the click happened, the second that it failed.
+        self.refused("returned a malformed response (more than one response)", ["sse"],
+                     second_answer={"error": {"code": -32603, "message": "failed"}})
+
+    def test_answer_cut_short(self):
+        self.refused("returned malformed JSON", envelope='{"jsonrpc": "2.0", "id": ')
 
 
 class Statuses(Case):

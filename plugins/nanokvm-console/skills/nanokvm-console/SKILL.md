@@ -53,7 +53,7 @@ Code their names begin `mcp__plugin_nanokvm-console_nanokvm-console__`. Every to
 | `refused MCP access (HTTP 403)` | The box's MCP service is off. |
 | `has no MCP endpoint` | The address doesn't reach a NanoKVM's MCP service. Report it to the operator. |
 | `session expired` | The box lost the session twice running (it restarted, or something else answers there). Take a screenshot once it answers. |
-| `remote tools/call failed`, `returned no response` | The call may or may not have happened. Take a screenshot before deciding on the next step. |
+| `remote tools/call failed`, `returned no response`, `returned a malformed response`, `the outcome of … is unknown` | The call may or may not have happened. Take a screenshot before deciding on the next step. |
 | `was not listed for <box>` | That box failed the last tool listing or offers another schema. Once it answers, reconnect the server (in Claude Code, from `/mcp`). Don't reshape arguments by hand. |
 | `remote deadline of … ms exceeded` | The box is unreachable or stuck. Report it rather than retrying in a loop. |
 | `MCP response too large` | Ask for a lower screenshot `quality` or a crop. |

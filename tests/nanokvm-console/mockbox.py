@@ -178,12 +178,16 @@ class Box:
     def _json(self, conn, status, value):
         self._send(conn, status, [("Content-Type", "application/json; charset=utf-8")], json.dumps(value).encode())
 
-    def _answer(self, conn, rid, outcome, headers=(), before=()):
-        message = {"jsonrpc": "2.0", "id": rid, **outcome}
+    def _answer(self, conn, rid, outcome, headers=(), before=(), after=()):
+        self._deliver(conn, {"jsonrpc": "2.0", "id": rid, **outcome}, headers, before, after)
+
+    def _deliver(self, conn, message, headers=(), before=(), after=()):
+        # A str message is sent as it is: JSON the SDK would never write.
+        data = message if isinstance(message, str) else json.dumps(message)
         if self.json_responses:
-            self._send(conn, 200, [("Content-Type", "application/json"), *headers], json.dumps(message).encode())
+            self._send(conn, 200, [("Content-Type", "application/json"), *headers], data.encode())
             return
-        events = "".join(f"event: message\ndata: {json.dumps(event)}\n\n" for event in (*before, message))
+        events = "".join(f"event: message\ndata: {event}\n\n" for event in (*map(json.dumps, before), data, *map(json.dumps, after)))
         self._send(conn, 200, [("Content-Type", "text/event-stream"), ("Cache-Control", "no-cache, no-transform"),
                                *headers], events.encode(), chunked=True)
 
@@ -247,6 +251,9 @@ class Box:
             with self.lock:
                 self.sessions.add(session)
                 self.initializations += 1
+            if faults.get("init_envelope") is not None:
+                # The SDK sets the session header before the answer is known.
+                return self._deliver(conn, {"id": rid, **faults["init_envelope"]}, [("Mcp-Session-Id", session)])
             return self._answer(conn, rid, {"result": {
                 "capabilities": {"tools": {"listChanged": True}}, "protocolVersion": "2025-03-26",
                 "serverInfo": {"name": "nanokvm-remote-control", "version": "v1.0.0"}}}, [("Mcp-Session-Id", session)])
@@ -269,6 +276,10 @@ class Box:
             return self._answer(conn, rid, {"error": {"code": -32602, "message": f'unknown tool "{name}"'}})
         with self.lock:
             self.executed.append((name, arguments))
+        if faults.get("envelope") is not None:
+            # In place of the answer: a dict gets the call's id and nothing else, a str is sent as it is.
+            envelope = faults["envelope"]
+            return self._deliver(conn, envelope if isinstance(envelope, str) else {"id": rid, **envelope})
         if faults.get("rpc_error"):
             return self._answer(conn, rid, {"error": faults["rpc_error"]})
         if faults.get("huge"):
@@ -280,7 +291,8 @@ class Box:
         if faults.get("wrong_id"):
             rid += 1000
         before = [{"jsonrpc": "2.0", "id": rid, "method": "roots/list"}] if faults.get("request_first") else []
-        return self._answer(conn, rid, {"result": result}, before=before)
+        after = [{"jsonrpc": "2.0", "id": rid, **faults["second_answer"]}] if faults.get("second_answer") else []
+        return self._answer(conn, rid, {"result": result}, before=before, after=after)
 
 
 class SilentBox:

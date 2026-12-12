@@ -142,9 +142,30 @@ function exchange(target, method, payload, session, openedWith) {
   }).finally(() => { clearTimeout(timer); for (const socket of sockets) socket.destroy(); agent.destroy(); });
 }
 
-// The answer to a request is the JSON-RPC response with its id, as the JSON body or one SSE event. Anything
-// else (an empty body, a stream that ends first, another id, a request from the box) is no answer.
+function isObject(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
+
+// What keeps a response from being one well-formed JSON-RPC 2.0 response from an MCP server, or nothing. Every MCP
+// result is an object. The box's SDK (go-sdk v1.6.1) writes "2.0", one of result and error, and an error with an
+// integer code, and NanoKVM-Go's tools always return a result object.
+function malformation(message) {
+  const failed = message.error !== undefined && message.error !== null;
+  if (message.jsonrpc !== '2.0') return 'jsonrpc is not "2.0"';
+  if (failed && 'result' in message) return 'both a result and an error';
+  if (failed && !(isObject(message.error) && Number.isInteger(message.error.code))) return 'an error that is not an object with an integer code';
+  if (!failed && !('result' in message)) return 'no result and no error';
+  if (!failed && !isObject(message.result)) return 'a result that is not an object';
+  return undefined;
+}
+
+// The answer to a request is the JSON-RPC response with its id, as the JSON body or one SSE event; a request from
+// the box with the same id is not one. A reply without exactly one answer, or whose answer is malformed, says neither
+// that the box carried the request out nor that it failed. It is refused and never sent again, and for an input the
+// error says so.
 function decodeResponse(reply, target, payload) {
+  const refused = (what) => {
+    const unknown = payload.method === 'tools/call' ? `: the outcome of ${payload.params.name} is unknown; take a screenshot before acting again` : '';
+    return Error(`remote ${payload.method} for ${target.name} ${what}${unknown}`);
+  };
   const messages = [];
   try {
     if (!reply.type.includes('text/event-stream')) { if (reply.body) messages.push(JSON.parse(reply.body)); }
@@ -152,10 +173,12 @@ function decodeResponse(reply, target, payload) {
       const data = event.split(/\r?\n/).filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trimStart()).join('\n');
       if (data) messages.push(JSON.parse(data));
     }
-  } catch { throw Error(`remote ${payload.method} for ${target.name} returned malformed JSON`); }
-  const answer = messages.find((message) => message?.id === payload.id && message.method === undefined && ('result' in message || 'error' in message));
-  if (!answer) throw Error(`remote ${payload.method} for ${target.name} returned no response`);
-  return answer;
+  } catch { throw refused('returned malformed JSON'); }
+  const answers = messages.filter((message) => message?.id === payload.id && message.method === undefined);
+  if (answers.length === 0) throw refused('returned no response');
+  const fault = answers.length > 1 ? 'more than one response' : malformation(answers[0]);
+  if (fault) throw refused(`returned a malformed response (${fault})`);
+  return answers[0];
 }
 
 async function rpc(target, payload, session) {
@@ -163,16 +186,19 @@ async function rpc(target, payload, session) {
   return { value: payload.id === undefined ? null : decodeResponse(reply, target, payload), session: reply.session, keyHash: reply.keyHash };
 }
 
+// The box's SDK sends the session id before it knows the answer to initialize, so a session it names is ended at
+// exit unless setup completes, whatever the answer.
 async function initialize(target) {
-  const id = nextRemoteId++;
-  const response = await rpc(target, { jsonrpc: '2.0', id, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'nanokvm-console', version: VERSION } } });
-  if (response.value.error) throw Error(`remote initialize failed for ${target.name}`);
-  if (!response.session) throw Error(`remote omitted session id for ${target.name}`);
-  const opened = { id: response.session, target, keyHash: response.keyHash };
-  try { await rpc(target, { jsonrpc: '2.0', method: 'notifications/initialized' }, response.session); }
-  catch (error) { retired.push(opened); throw error; }
+  const payload = { jsonrpc: '2.0', id: nextRemoteId++, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'nanokvm-console', version: VERSION } } };
+  const reply = await exchange(target, 'POST', payload);
+  const opened = reply.session ? { id: reply.session, target, keyHash: reply.keyHash } : null;
+  try {
+    if (decodeResponse(reply, target, payload).error) throw Error(`remote initialize failed for ${target.name}`);
+    if (!opened) throw Error(`remote omitted session id for ${target.name}`);
+    await rpc(target, { jsonrpc: '2.0', method: 'notifications/initialized' }, opened.id);
+  } catch (error) { if (opened) retired.push(opened); throw error; }
   sessions.set(target.name, opened);
-  return response.session;
+  return opened.id;
 }
 
 async function remote(target, method, params) {
@@ -183,7 +209,7 @@ async function remote(target, method, params) {
   // Only HTTP 404 says the box no longer knows the session (it restarted): its MCP SDK answers an unknown
   // Mcp-Session-Id with 404 before reading the request, so the request is sent once more on a new session.
   // A JSON-RPC error answers the request itself, which the box may already have carried out: it is reported,
-  // never sent again.
+  // never sent again. So is a reply decodeResponse refuses.
   for (let attempt = 0; ; attempt++) {
     try {
       const result = (await rpc(target, { jsonrpc: '2.0', id: nextRemoteId++, method, params }, session)).value;

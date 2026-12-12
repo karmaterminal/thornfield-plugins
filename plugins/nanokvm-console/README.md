@@ -159,6 +159,8 @@ each tool at most once every 20 ms.
 | `session expired for NAME` | The box no longer knew the bridge's session, and then didn't know the new one either: it restarted again, or something else answers at that address. (After one restart the bridge opens a new session and sends the request once more on its own.) |
 | `remote tools/call failed for NAME: code N` | The box answered the call with an error. The bridge never resends a call that got an answer, because the box may already have carried it out. Take a screenshot before trying again. |
 | `returned no response` | The box ended the reply without answering, for example because its service stopped mid-call. Take a screenshot to see whether the input happened. |
+| `returned a malformed response (…)` | The box's answer was not one well-formed JSON-RPC 2.0 response: no result and no error, both, an error without an integer code, a version other than `2.0`, a result that isn't an object, or two answers. The bridge doesn't take it as success or failure and never resends the call. |
+| `the outcome of TOOL is unknown` | Ends each error for a call the box received but didn't answer clearly (the two rows above, or malformed JSON). The input may have happened: take a screenshot before acting again. |
 | `was not listed for NAME` | That box failed the last tool listing, or offers the tool with another schema than the first box that does (the server's stderr says which). Reconnect the server once the box answers. |
 | `remote deadline of N ms exceeded` | One HTTP request took longer than `NANOKVM_TIMEOUT_MS` (15000 by default). The box is unreachable or stuck. Don't retry in a loop. |
 | `MCP response too large` | A reply was over 8 MiB. Ask for a lower `quality` or a crop. |
