@@ -64,6 +64,13 @@ whatever first answers on port 443: that is trust on first use, and anyone on th
 If SSH is off, turn it on in the web UI's settings, and set a strong root password from the web
 Terminal, as the setting itself advises.
 
+SSH only moves the trust question; it doesn't settle it. The first time you connect, `ssh` shows the box's
+host-key fingerprint. Accept it only after checking it through a route you already trust: the box's own
+screen, or a terminal on the box itself (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`). Boxes
+flashed from the same image can share one SSH host key. If two of yours show the same fingerprint, that
+key proves nothing about which box you reached. Treat the pin as unverified until each box has its own
+host key.
+
 ```sh
 ssh root@kvm.example.lan cat /etc/kvm/server.crt | openssl x509 -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | openssl enc -base64 -A
 ```
