@@ -82,13 +82,13 @@ class Bridge:
     def output(self):
         return "".join(self.lines) + self.stderr
 
-    def send_line(self, line, timeout=10):
+    def send_line(self, line, answer_id=None, timeout=10):
         self.proc.stdin.write(line + "\n")
         self.proc.stdin.flush()
         with self.ready:
-            if not self.ready.wait_for(lambda: None in self.answers, timeout):
+            if not self.ready.wait_for(lambda: answer_id in self.answers, timeout):
                 raise AssertionError(f"no answer to {line!r} within {timeout}s; stderr: {self.stderr}")
-            return self.answers.pop(None)
+            return self.answers.pop(answer_id)
 
     def request(self, method, params=None, timeout=10):
         self.counter += 1
@@ -218,6 +218,10 @@ class EndToEnd(Case):
         self.assertEqual(bridge.send_line("{not json")["error"]["code"], -32700)
         self.assertEqual(bridge.send_line("[]")["error"]["code"], -32600)
         self.assertEqual(bridge.request("resources/list")["error"]["code"], -32601)
+        self.assertEqual(bridge.send_line('{"jsonrpc":"2.0","id":"no-method"}', "no-method")["error"]["code"], -32600)
+        # A notification sent with an id still gets a valid response: a result or an error, never neither.
+        answer = bridge.send_line('{"jsonrpc":"2.0","id":"n","method":"notifications/initialized"}', "n")
+        self.assertTrue("result" in answer or "error" in answer, answer)
         self.assertEqual(bridge.request("ping")["result"], {})
         self.assertEqual(box.requests, [])
 
@@ -418,6 +422,20 @@ class Sessions(Case):
         self.assertEqual(bridge.close(), 0)
         self.assertLess(time.monotonic() - started, 3)
         self.assertNotEqual(box.requests[-1].method, "DELETE")
+
+    def test_a_key_file_that_now_holds_another_key_is_not_sent_to_the_old_box(self):
+        # The entry moves to another box and its key file is overwritten with that box's key: the old box's
+        # session is left open rather than ended with the new key.
+        old = self.box()
+        new = self.box(cert="b", api_key=KEY_B)
+        bridge = self.bridge(self.target(old))
+        bridge.call("screenshot", target="box-a")
+        bridge.write([self.target(new, key=KEY_B, cert="b")])
+        bridge.call("screenshot", target="box-a")
+        self.assertEqual(bridge.close(), 0)
+        self.assertEqual({r.auth for r in old.requests}, {f"Bearer {KEY_A}"})
+        self.assertEqual(old.sessions, {"session-1"})
+        self.assertEqual(new.requests[-1].method, "DELETE")
 
     def test_404_without_a_session_is_not_a_lost_session(self):
         box = self.box(no_route=True)

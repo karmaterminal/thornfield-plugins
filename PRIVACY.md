@@ -244,8 +244,9 @@ disk.
 
 ### What it writes, and where
 
-Nothing on your machine. On a box, it opens an MCP session and deletes it when your client closes the
-server; a session left by a killed server lasts until the box restarts. The tools you call act on the
+Nothing on your machine. On a box, it opens an MCP session and tries to delete it when your client
+closes the server, using only the key the session was opened with. A session it can't delete, or one
+left by a killed server, lasts until the box restarts. The tools you call act on the
 machine the box is attached to: they move its pointer, click, scroll, press keys and type text. The
 media tools, available only for a box whose entry names them, create WebRTC sessions on the box.
 

@@ -170,9 +170,11 @@ each tool at most once every 20 ms.
   `NANOKVM_TIMEOUT_MS` needs a larger deadline.
 - The pin replaces name and date checks on the certificate: the box's own certificate names
   `localhost` and lasts ten years.
-- The box keeps an MCP session until it is deleted or the box restarts. The bridge deletes every
-  session it opened when its client closes the server's input, including one whose setup failed or
-  whose entry changed. A bridge that is killed leaves them until the box restarts.
+- The box keeps an MCP session until it is deleted or the box restarts. When its client closes the
+  server's input, the bridge tries to delete every session it opened, including one whose setup failed
+  or whose entry changed. It skips a session whose key file now holds another key, so a box never
+  receives a key meant for another. A session it can't delete, or one left by a killed bridge, lasts
+  until the box restarts.
 - A client's cancellation of a call is not passed on: the call runs until the box answers or the
   deadline passes.
 - The tool list is fixed when the client lists tools. The bridge doesn't relay a box's list-changed
@@ -183,9 +185,12 @@ each tool at most once every 20 ms.
 
 `tests/nanokvm-console/` in this repository runs the bridge itself against local mock boxes. Each mock
 answers as a NanoKVM-Go box does: same certificate recipe, API key check, session rules, SSE replies and
-tool schemas. No test contacts a real box. A guard-mutation test removes each refusal from a copy of the
-bridge and shows that its test fails. `test_go_sdk_conformance.py` is opt-in
-(`NANOKVM_TEST_GO_SDK=1`, Go 1.25 or later, network access for Go modules). It builds a server on the
-MCP SDK release NanoKVM-Go pins, with NanoKVM-Go's tool parameter types, and runs the bridge against it.
+tool schemas. No test contacts a real box. A guard-mutation test removes each refusal and each
+session-cleanup rule from a copy of the bridge and shows that its test fails.
+
+`test_go_sdk_conformance.py` is opt-in (`NANOKVM_TEST_GO_SDK=1`, Go 1.25 or later, network access for
+Go modules). It builds a server on the MCP SDK release NanoKVM-Go pins, with tools whose parameters
+have NanoKVM-Go's names and types, checks that it answers as the mocks do, and runs the bridge against
+it.
 
 [Privacy](https://github.com/karmaterminal/thornfield-plugins/blob/main/PRIVACY.md#nanokvm-console) · [MIT license](LICENSE)

@@ -7,9 +7,10 @@
 - Each connection is pinned to the box's certificate public key (SPKI SHA-256) before any HTTP byte is
   written. The API key is read at each request from a private regular file and must have the shape the
   box generates. Redirects are refused, and every HTTP request has a fixed deadline.
-- Only HTTP 404 counts as a lost session: the request is sent once more on a new session. A JSON-RPC
-  error is reported and never resent, and a reply that ends without its answer is an error. The bridge
-  deletes every session it opened when its client closes, including one whose setup failed.
+- Only an HTTP 404 to a session counts as a lost session: the request is sent once more on a new
+  session. A JSON-RPC error is reported and never resent, and a reply that ends without its answer is an
+  error. When its client closes, the bridge deletes the sessions it opened, each only with the key it
+  was opened with.
 - Accepts IPv6 literal URLs, caps `NANOKVM_TIMEOUT_MS` at the longest timer Node can run, and answers
   malformed input with JSON-RPC parse and method errors.
 - Added the operating skill, the SSH pin procedure and tests against mock boxes that answer as

@@ -27,7 +27,8 @@ const STATUS_ERRORS = {
   401: (name) => `${name} rejected the API key (HTTP 401); compare the key file with the box's MCP settings`,
   403: (name) => `${name} refused MCP access (HTTP 403); check that its MCP service is enabled`,
 };
-// Target name -> { id, target }: the session this process opened on that box.
+// Target name -> { id, target, keyHash }: the session this process opened on that box, with the SHA-256 of the
+// key it was opened with.
 const sessions = new Map();
 // Sessions this process opened and no longer uses (setup failed, or the target's entry changed): ended at exit.
 const retired = [];
@@ -100,9 +101,13 @@ function pinnedAgent(target, sockets) {
   return agent;
 }
 
-// One HTTP request to the box: POST with a JSON-RPC message, or DELETE to end a session.
-function exchange(target, method, payload, session) {
+function fingerprint(key) { return crypto.createHash('sha256').update(key).digest('hex'); }
+
+// One HTTP request to the box: POST with a JSON-RPC message, or DELETE to end a session. With openedWith, the key
+// file must still hold the key that session was opened with, so a box never receives a key meant for another.
+function exchange(target, method, payload, session, openedWith) {
   const key = readKey(target); // every HTTP request re-reads the local key file
+  if (openedWith && fingerprint(key) !== openedWith) throw Error(`the key file for ${target.name} holds another key now`);
   const sockets = new Set();
   const agent = pinnedAgent(target, sockets);
   let timer;
@@ -123,7 +128,7 @@ function exchange(target, method, payload, session) {
         if (status === 404) return reject(session ? Object.assign(Error(`session expired for ${target.name}`), { sessionExpired: true }) : Error(`${target.name} has no MCP endpoint at ${target.url.pathname} (HTTP 404)`));
         if (STATUS_ERRORS[status]) return reject(Error(STATUS_ERRORS[status](target.name)));
         if (status < 200 || status >= 300) return reject(Error(`remote HTTP ${status} for ${target.name}`));
-        resolve({ type: response.headers['content-type'] || '', body: Buffer.concat(chunks).toString('utf8'), session: response.headers['mcp-session-id'] });
+        resolve({ type: response.headers['content-type'] || '', body: Buffer.concat(chunks).toString('utf8'), session: response.headers['mcp-session-id'], keyHash: fingerprint(key) });
       });
     });
     timer = setTimeout(() => {
@@ -155,7 +160,7 @@ function decodeResponse(reply, target, payload) {
 
 async function rpc(target, payload, session) {
   const reply = await exchange(target, 'POST', payload, session);
-  return { value: payload.id === undefined ? null : decodeResponse(reply, target, payload), session: reply.session };
+  return { value: payload.id === undefined ? null : decodeResponse(reply, target, payload), session: reply.session, keyHash: reply.keyHash };
 }
 
 async function initialize(target) {
@@ -163,9 +168,10 @@ async function initialize(target) {
   const response = await rpc(target, { jsonrpc: '2.0', id, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'nanokvm-console', version: VERSION } } });
   if (response.value.error) throw Error(`remote initialize failed for ${target.name}`);
   if (!response.session) throw Error(`remote omitted session id for ${target.name}`);
+  const opened = { id: response.session, target, keyHash: response.keyHash };
   try { await rpc(target, { jsonrpc: '2.0', method: 'notifications/initialized' }, response.session); }
-  catch (error) { retired.push({ id: response.session, target }); throw error; }
-  sessions.set(target.name, { id: response.session, target });
+  catch (error) { retired.push(opened); throw error; }
+  sessions.set(target.name, opened);
   return response.session;
 }
 
@@ -192,12 +198,13 @@ async function remote(target, method, params) {
 }
 
 // A box keeps a session until it is deleted or the box restarts (NanoKVM-Go sets no idle timeout), so the
-// bridge ends its sessions when the client closes its input. A box that doesn't answer costs one deadline.
-// A retired session is deleted with the entry it was opened under: that URL, pin and key file.
+// bridge tries to end its sessions when the client closes its input. Each is deleted with the entry it was
+// opened under (that URL, pin and key file) and only while the file still holds the same key; otherwise it
+// is left open. A box that doesn't answer costs one deadline.
 async function closeSessions() {
   const open = [...sessions.values(), ...retired.splice(0)];
   sessions.clear();
-  await Promise.all(open.map(({ id, target }) => Promise.resolve().then(() => exchange(target, 'DELETE', undefined, id)).catch(() => {})));
+  await Promise.all(open.map(({ id, target, keyHash }) => Promise.resolve().then(() => exchange(target, 'DELETE', undefined, id, keyHash)).catch(() => {})));
 }
 
 function canonical(value) {
@@ -273,7 +280,8 @@ input.on('line', (line) => {
     let message;
     try { message = JSON.parse(line); } catch { return reply({ id: null, error: { code: -32700, message: 'parse error' } }); }
     if (!message || typeof message !== 'object' || Array.isArray(message)) return reply({ id: null, error: { code: -32600, message: 'invalid request' } });
-    try { const result = await handle(message); if (message.id !== undefined) reply({ id: message.id, result }); }
+    if (typeof message.method !== 'string') return 'result' in message || 'error' in message ? undefined : reply({ id: message.id ?? null, error: { code: -32600, message: 'invalid request' } });
+    try { const result = await handle(message); if (message.id !== undefined) reply({ id: message.id, result: result ?? {} }); }
     catch (error) { if (message.id !== undefined) reply({ id: message.id, error: { code: error.rpcCode ?? -32000, message: error.message } }); }
   });
 });
