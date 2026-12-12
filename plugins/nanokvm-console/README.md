@@ -19,7 +19,7 @@ you write a targets file and one private key file per box.
   whose entry names them. Tools the bridge doesn't know (for example a box's Memory Fabric tools) are
   never forwarded.
 
-Requirements: Node.js 20 or later (the bridge uses only its standard library), on Linux or macOS. A
+Requirements: Node.js 22 or later (the bridge uses only its standard library), on Linux or macOS. A
 NanoKVM running NanoKVM-Go with its MCP service on and HTTPS (the default). OpenSSL and an SSH login to
 the box, once, to read its pin.
 

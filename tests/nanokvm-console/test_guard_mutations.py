@@ -1,0 +1,127 @@
+"""Negative controls for the nanokvm-console bridge: remove one guard from a copy of the bridge, check the
+copy still passes the happy path, and check that the guard's own test now fails. A guard whose removal no
+test notices is a guard nothing protects.
+
+Each removal prints a "RED guard removed" line on stderr.
+"""
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+BRIDGE = os.path.join(ROOT, "plugins", "nanokvm-console", "scripts", "nanokvm-mcp")
+HAPPY_PATH = "EndToEnd.test_sse_round_trip"
+
+# (guard, tests that must fail without it, [(text in the bridge, what replaces it)])
+CONTROLS = [
+    ("pin check", ["PinAndTransport.test_wrong_pin_sends_nothing"],
+     [("if (actual !== target.pin) throw Error", "if (false) throw Error")]),
+    # The pin decides before the HTTP layer gets the socket. Here it gets the socket first and the mismatch
+    # closes it a moment later, as a check on the response would.
+    ("pin decided before the socket is handed over", ["PinAndTransport.test_wrong_pin_sends_nothing"],
+     [("        if (actual !== target.pin) throw Error(`SPKI pin mismatch for ${target.name}: expected ${target.pin}, received ${actual}`);\n"
+       "        finish(null, socket);\n",
+       "        finish(null, socket);\n"
+       "        if (actual !== target.pin) setTimeout(() => socket.destroy(Error(`SPKI pin mismatch for ${target.name}`)), 100);\n")]),
+    ("https only", ["PinAndTransport.test_config_refusals_send_nothing"],
+     [("if (url.protocol !== 'https:' || ", "if (")]),
+    ("redirect refusal", ["PinAndTransport.test_redirect_is_refused_without_contacting_its_location"],
+     [("if (status >= 300 && status < 400) return reject(", "if (false) return reject("),
+      ("if (status < 200 || status >= 300) return reject(", "if (status < 200) return reject(")]),
+    ("key shape", ["KeyFile.test_key_not_shaped_like_a_device_key_refused"],
+     [("if (!KEY_SHAPE.test(token)) throw Error", "if (false) throw Error")]),
+    ("key mode", ["KeyFile.test_group_or_other_readable_key_refused"],
+     [("(stat.mode & 0o077) !== 0", "false")]),
+    ("key is a regular file", ["KeyFile.test_key_that_is_not_a_regular_file_refused",
+                               "KeyFile.test_fifo_key_refused_without_hanging"],
+     [("if (!stat.isFile() || ", "if (")]),
+    ("key symlink refusal", ["KeyFile.test_symlinked_key_refused"],
+     [("fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK",
+       "fs.constants.O_RDONLY | fs.constants.O_NONBLOCK")]),
+    ("key FIFO cannot block", ["KeyFile.test_fifo_key_refused_without_hanging"],
+     [("fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK", "fs.constants.O_NOFOLLOW")]),
+    ("missing key refusal", ["KeyFile.test_missing_key_refused"],
+     [("catch { throw Error(`unsafe or missing key file for target ${target.name}`); }",
+       "catch { fd = fs.openSync(process.env.NANOKVM_MUTATION_FALLBACK_KEY, fs.constants.O_RDONLY); }")]),
+    ("one resend after a 404", ["Sessions.test_second_404_fails"],
+     [("if (!error.sessionExpired || attempt === 1) throw error;", "if (!error.sessionExpired) throw error;")]),
+    ("a JSON-RPC error is never resent", ["Sessions.test_jsonrpc_error_is_reported_and_never_resent"],
+     [("if (result.error) throw Error(`remote ${method} failed for ${target.name}: code ${result.error.code}`);",
+       "if (result.error) throw Object.assign(Error('session expired'), { sessionExpired: true });")]),
+    ("a reply must carry the answer", ["Sessions.test_stream_that_ends_without_the_answer_is_an_error",
+                                       "Sessions.test_json_answer_to_another_request_is_an_error"],
+     [("if (!answer) throw Error(`remote ${payload.method} for ${target.name} returned no response`);",
+       "if (!answer) return { result: null };")]),
+    ("the answer has the request's id", ["Sessions.test_json_answer_to_another_request_is_an_error"],
+     [("message?.id === payload.id && message.method", "message && message.method")]),
+    ("the answer is a response", ["Sessions.test_server_request_with_the_same_id_is_not_taken_for_the_answer"],
+     [(" && message.method === undefined && ('result' in message || 'error' in message)", "")]),
+    ("sessions deleted on close", ["Sessions.test_sessions_are_deleted_when_the_client_closes"],
+     [("input.on('close', () => { chain = chain.then(closeSessions).catch(() => {}); });", "")]),
+    ("401 and 403 messages", ["Statuses.test_rejected_key", "Statuses.test_disabled_mcp_service"],
+     [("if (STATUS_ERRORS[status]) return reject(", "if (false) return reject(")]),
+    ("response size cap", ["Statuses.test_response_too_large"],
+     [("if (size > MAX_RESPONSE_BYTES)", "if (false)")]),
+    ("request deadline", ["Deadlines.test_box_that_never_answers_tls", "Deadlines.test_box_that_keeps_dripping_bytes"],
+     [("    }, TIMEOUT_MS);\n", "    }, 2147483647);\n")]),
+    ("tool allowlist", ["Tools.test_allowlist_media_and_unknown_target",
+                        "Tools.test_tools_the_bridge_does_not_know_are_not_bridged"],
+     [("if (!target.allow.has(name) || !ALL_TOOLS.has(name)) throw Error", "if (false) throw Error")]),
+    ("unknown target refusal", ["Tools.test_allowlist_media_and_unknown_target"],
+     [("const target = targets.find((candidate) => candidate.name === args.target);",
+       "const target = targets.find((candidate) => candidate.name === args.target) || targets[0];")]),
+    ("speaker_read not bridged", ["Tools.test_speaker_read_is_not_bridged"],
+     [("'media_session_status', 'media_session_help']);", "'media_session_status', 'media_session_help', 'speaker_read']);")]),
+    ("schema comparison", ["Tools.test_conflicting_schemas_list_a_box_only_where_its_schema_matches"],
+     [("if (canonical(tools.find((tool) => tool.name === name).inputSchema) === shape)", "if (true)")]),
+    ("listed-box gate", ["Tools.test_conflicting_schemas_list_a_box_only_where_its_schema_matches",
+                         "Tools.test_box_that_failed_discovery_is_refused_without_contact"],
+     [("    if (listed && !listed.get(name)?.has(target.name)) throw Error", "    if (false) throw Error")]),
+]
+
+
+def run(tests, script, env):
+    names = [f"test_nanokvm_mcp.{test}" for test in tests]
+    return subprocess.run([sys.executable, "-W", "ignore::ResourceWarning", "-m", "unittest", *names], cwd=HERE,
+                          env={**env, "NANOKVM_TEST_SCRIPT": script}, capture_output=True, text=True, timeout=300)
+
+
+@unittest.skipUnless(shutil.which("node") or os.environ.get("CI"), "node not found")
+class GuardMutations(unittest.TestCase):
+    def test_each_guard_is_held_by_a_test(self):
+        with open(BRIDGE) as fh:
+            source = fh.read()
+        with tempfile.TemporaryDirectory(prefix="nanokvm-mutations-") as temp:
+            fallback = os.path.join(temp, "fallback.key")
+            with open(fallback, "w") as fh:
+                fh.write("nag_mcp_" + ("testonly-a-" * 4)[:43])
+            os.chmod(fallback, 0o600)
+            env = {**os.environ, "NANOKVM_MUTATION_FALLBACK_KEY": fallback}
+            for guard, tests, edits in CONTROLS:
+                with self.subTest(guard=guard):
+                    mutant = source
+                    for original, replacement in edits:
+                        self.assertEqual(mutant.count(original), 1, f"anchor moved: {original!r}")
+                        mutant = mutant.replace(original, replacement)
+                    script = os.path.join(temp, "nanokvm-mcp")
+                    with open(script, "w") as fh:
+                        fh.write(mutant)
+                    happy = run([HAPPY_PATH], script, env)
+                    self.assertEqual(happy.returncode, 0, f"without the {guard} the bridge no longer works:\n{happy.stderr}")
+                    result = run(tests, script, env)
+                    failed = sorted(set(re.findall(r"^(?:FAIL|ERROR): (\w+) \(test_nanokvm_mcp\.(\w+)", result.stderr, re.M)))
+                    self.assertNotEqual(result.returncode, 0, f"removing the {guard} went unnoticed:\n{result.stderr}")
+                    self.assertTrue(failed, f"removing the {guard} failed for no test:\n{result.stderr}")
+                    reason = re.search(r"^(\w+(?:Error|Exception)): (.*)$", result.stderr, re.M)
+                    print(f"RED guard removed: {guard} -> " + ", ".join(f"{cls}.{test}" for test, cls in failed)
+                          + (f" [{reason.group(1)}: {reason.group(2)[:140]}]" if reason else ""), file=sys.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

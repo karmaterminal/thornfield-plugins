@@ -4,27 +4,21 @@
       "additionalProperties": false,
       "properties": {
         "button": {
-          "description": "left, right, middle, back, or forward",
           "type": "string"
         },
         "clicks": {
-          "description": "number of clicks",
           "type": "integer"
         },
         "coordinateSpace": {
-          "description": "content (default, relative to the screenshot content area) or source (whole captured frame)",
           "type": "string"
         },
         "mode": {
-          "description": "absolute or relative",
           "type": "string"
         },
         "x": {
-          "description": "absolute normalized x inside the screenshot content area, 0.0 to 1.0 of the image width (never pixels)",
           "type": "number"
         },
         "y": {
-          "description": "absolute normalized y inside the screenshot content area, 0.0 to 1.0 of the image height (never pixels)",
           "type": "number"
         }
       },
@@ -40,7 +34,6 @@
       "additionalProperties": false,
       "properties": {
         "token": {
-          "description": "opaque media-session token returned by media_session_create; sensitive; never log it",
           "type": "string"
         }
       },
@@ -56,19 +49,15 @@
       "additionalProperties": false,
       "properties": {
         "micSend": {
-          "description": "send audio from the client to the controlled host UAC2 virtual microphone as a 48 kHz stereo Opus WebRTC track",
           "type": "boolean"
         },
         "speakerReceive": {
-          "description": "receive the controlled host speaker/HDMI audio; NanoKVM server to client; add a recvonly Opus audio transceiver",
           "type": "boolean"
         },
         "ttlSeconds": {
-          "description": "authorization lifetime in seconds; default and maximum are 600; expiration blocks new signaling",
           "type": "integer"
         },
         "videoReceive": {
-          "description": "receive the controlled host video track; uses the combined audio/video signaling endpoint",
           "type": "boolean"
         }
       },
@@ -88,7 +77,6 @@
       "additionalProperties": false,
       "properties": {
         "token": {
-          "description": "opaque media-session token returned by media_session_create; sensitive; never log it",
           "type": "string"
         }
       },
@@ -104,27 +92,21 @@
       "additionalProperties": false,
       "properties": {
         "coordinateSpace": {
-          "description": "content (default, relative to the screenshot content area) or source (whole captured frame)",
           "type": "string"
         },
         "deltaX": {
-          "description": "relative x movement",
           "type": "integer"
         },
         "deltaY": {
-          "description": "relative y movement",
           "type": "integer"
         },
         "mode": {
-          "description": "absolute or relative",
           "type": "string"
         },
         "x": {
-          "description": "absolute normalized x inside the screenshot content area, 0.0 to 1.0 of the image width (never pixels)",
           "type": "number"
         },
         "y": {
-          "description": "absolute normalized y inside the screenshot content area, 0.0 to 1.0 of the image height (never pixels)",
           "type": "number"
         }
       },
@@ -140,11 +122,9 @@
       "additionalProperties": false,
       "properties": {
         "holdMs": {
-          "description": "hold time in milliseconds",
           "type": "integer"
         },
         "keys": {
-          "description": "KeyboardEvent.code key names",
           "items": {
             "type": "string"
           },
@@ -166,7 +146,6 @@
       "additionalProperties": false,
       "properties": {
         "h": {
-          "description": "crop height inside the content area; 0 keeps the whole content area; a crop does not change mouse coordinates",
           "type": "integer"
         },
         "quality": {
@@ -179,15 +158,12 @@
           ]
         },
         "w": {
-          "description": "crop width inside the content area; 0 keeps the whole content area; a crop does not change mouse coordinates",
           "type": "integer"
         },
         "x": {
-          "description": "crop origin x inside the content area; needs w and h",
           "type": "integer"
         },
         "y": {
-          "description": "crop origin y inside the content area; needs w and h",
           "type": "integer"
         }
       },
@@ -200,7 +176,6 @@
       "additionalProperties": false,
       "properties": {
         "deltaY": {
-          "description": "vertical wheel movement",
           "type": "integer"
         }
       },
@@ -216,11 +191,9 @@
       "additionalProperties": false,
       "properties": {
         "delayMs": {
-          "description": "delay between HID reports in milliseconds",
           "type": "integer"
         },
         "text": {
-          "description": "text to type on the remote host",
           "type": "string"
         }
       },

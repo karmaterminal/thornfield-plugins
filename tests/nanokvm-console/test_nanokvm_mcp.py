@@ -209,9 +209,9 @@ class PinAndTransport(Case):
     def test_wrong_pin_sends_nothing(self):
         box = self.box(cert="a")
         bridge = self.bridge(self.target(box, cert="b"))
-        message = bridge.error("screenshot", target="box-a")
-        self.assertRegex(message, "SPKI pin mismatch for box-a: expected " + re.escape(CERTS["b"][2]) + ", received " + re.escape(CERTS["a"][2]))
+        answer = bridge.call("screenshot", target="box-a")
         self.assertNothingSent(box, bridge)
+        self.assertRegex(answer["error"]["message"], "SPKI pin mismatch for box-a: expected " + re.escape(CERTS["b"][2]) + ", received " + re.escape(CERTS["a"][2]))
 
     def test_redirect_is_refused_without_contacting_its_location(self):
         elsewhere = self.box(cert="b", api_key=KEY_A)
@@ -222,18 +222,18 @@ class PinAndTransport(Case):
         self.assertNothingSent(elsewhere, bridge)
 
     def test_config_refusals_send_nothing(self):
-        box = self.box()
         for name, change in [
-            ("plain http", {"url": box.url.replace("https:", "http:")}),
-            ("credentials in URL", {"url": box.url.replace("https://", "https://user:pw@")}),
-            ("query", {"url": box.url + "?x=1"}),
-            ("other path", {"url": box.url.replace("/api/mcp", "/api/other")}),
-            ("pin not base64 SHA-256", {"spki_sha256": "sha256//abc"}),
-            ("relative key path", {"key_file": "box.key"}),
-            ("bad target name", {"name": "box a"}),
+            ("plain http", lambda url: {"url": url.replace("https:", "http:")}),
+            ("credentials in URL", lambda url: {"url": url.replace("https://", "https://user:pw@")}),
+            ("query", lambda url: {"url": url + "?x=1"}),
+            ("other path", lambda url: {"url": url.replace("/api/mcp", "/api/other")}),
+            ("pin not base64 SHA-256", lambda url: {"spki_sha256": "sha256//abc"}),
+            ("relative key path", lambda url: {"key_file": "box.key"}),
+            ("bad target name", lambda url: {"name": "box a"}),
         ]:
             with self.subTest(name):
-                bridge = self.bridge(self.target(box, **change))
+                box = self.box()
+                bridge = self.bridge(self.target(box, **change(box.url)))
                 self.assertIn("error", bridge.request("tools/list"))
                 self.assertNothingSent(box, bridge)
 
@@ -249,8 +249,9 @@ class KeyFile(Case):
             with open(entry["key_file"], "w") as fh:
                 fh.write(path_or_key)
         bridge = self.bridge(entry)
-        self.assertRegex(bridge.error("screenshot", target="box-a"), pattern)
+        answer = bridge.call("screenshot", target="box-a")
         self.assertNothingSent(box, bridge)
+        self.assertRegex(answer["error"]["message"], pattern)
 
     def test_group_or_other_readable_key_refused(self):
         for mode in (0o640, 0o604, 0o660):
@@ -411,6 +412,9 @@ class Tools(Case):
     def test_allowlist_media_and_unknown_target(self):
         box = self.box()
         bridge = self.bridge(self.target(box))
+        # Before any listing, the allowlist alone stands between a call and the box.
+        self.assertRegex(bridge.error("media_session_create", target="box-a"), r"tool media_session_create is not allowed for box-a")
+        self.assertEqual(box.requests, [])
         self.assertNotIn("media_session_create", bridge.tools())
         self.assertRegex(bridge.error("media_session_create", target="box-a"), r"tool media_session_create is not allowed for box-a")
         self.assertRegex(bridge.error("screenshot", target="nope"), r"unknown target")
