@@ -467,8 +467,8 @@ class Sessions(Case):
         self.assertEqual(box.sessions, set())
 
     def test_session_of_a_refused_or_failed_initialize_is_deleted_on_close(self):
-        # The SDK sends the session header before it knows the answer to initialize, so the box keeps a
-        # session even when the answer is an error or is refused.
+        # A reply to initialize can name a session and still be an error or be refused. go-sdk closes such a
+        # session itself; the mock keeps it, as a server that didn't would, and the bridge deletes it on close.
         for envelope, message in [({"jsonrpc": "2.0", "error": None},
                                    r"remote initialize for box-a returned a malformed response \(no result and no error\)$"),
                                   ({"jsonrpc": "2.0", "error": {"code": -32602, "message": "unsupported protocol version"}},
@@ -559,7 +559,7 @@ class Envelopes(Case):
         self.refused("returned a malformed response (more than one response)", ["sse"],
                      second_answer={"error": {"code": -32603, "message": "failed"}})
 
-    def test_answer_cut_short(self):
+    def test_answer_that_is_not_json(self):
         self.refused("returned malformed JSON", envelope='{"jsonrpc": "2.0", "id": ')
 
 

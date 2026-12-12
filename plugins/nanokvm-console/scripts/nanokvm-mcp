@@ -186,8 +186,8 @@ async function rpc(target, payload, session) {
   return { value: payload.id === undefined ? null : decodeResponse(reply, target, payload), session: reply.session, keyHash: reply.keyHash };
 }
 
-// The box's SDK sends the session id before it knows the answer to initialize, so a session it names is ended at
-// exit unless setup completes, whatever the answer.
+// A session named in the reply to initialize is ended at exit unless setup completes, whatever the reply says.
+// (go-sdk closes the session itself when initialize fails; the DELETE then gets a 404, which is ignored.)
 async function initialize(target) {
   const payload = { jsonrpc: '2.0', id: nextRemoteId++, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'nanokvm-console', version: VERSION } } };
   const reply = await exchange(target, 'POST', payload);

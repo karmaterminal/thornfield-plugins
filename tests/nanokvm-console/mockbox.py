@@ -252,7 +252,8 @@ class Box:
                 self.sessions.add(session)
                 self.initializations += 1
             if faults.get("init_envelope") is not None:
-                # The SDK sets the session header before the answer is known.
+                # The SDK sets the session header before the answer is known. Unlike go-sdk, which closes a
+                # session whose initialize failed, the mock keeps it.
                 return self._deliver(conn, {"id": rid, **faults["init_envelope"]}, [("Mcp-Session-Id", session)])
             return self._answer(conn, rid, {"result": {
                 "capabilities": {"tools": {"listChanged": True}}, "protocolVersion": "2025-03-26",
