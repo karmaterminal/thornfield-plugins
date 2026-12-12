@@ -82,6 +82,14 @@ class Bridge:
     def output(self):
         return "".join(self.lines) + self.stderr
 
+    def send_line(self, line, timeout=10):
+        self.proc.stdin.write(line + "\n")
+        self.proc.stdin.flush()
+        with self.ready:
+            if not self.ready.wait_for(lambda: None in self.answers, timeout):
+                raise AssertionError(f"no answer to {line!r} within {timeout}s; stderr: {self.stderr}")
+            return self.answers.pop(None)
+
     def request(self, method, params=None, timeout=10):
         self.counter += 1
         current = self.counter
@@ -148,9 +156,9 @@ class Case(unittest.TestCase):
         os.chmod(path, mode)
         return path
 
-    def target(self, box, name="box-a", key=KEY_A, cert="a", **extra):
+    def target(self, box, name="box-a", key=KEY_A, cert="a", key_name=None, **extra):
         entry = {"name": name, "url": box.url, "spki_sha256": "sha256//" + CERTS[cert][2],
-                 "key_file": self.key_file(key, name + ".key")}
+                 "key_file": self.key_file(key, key_name or name + ".key")}
         entry.update(extra)
         return entry
 
@@ -189,6 +197,30 @@ class EndToEnd(Case):
     def test_json_round_trip(self):
         self.round_trip(json_responses=True)
 
+    def test_ipv6_literal_url(self):
+        try:
+            box = self.box(host="::1")
+        except OSError:
+            self.skipTest("no IPv6 loopback")
+        bridge = self.bridge(self.target(box))
+        self.assertEqual(bridge.call("screenshot", target="box-a")["result"]["content"], [mockbox.IMAGE])
+        inventory = json.loads(bridge.call("nanokvm_targets")["result"]["content"][0]["text"])
+        self.assertEqual(inventory[0]["host"], f"[::1]:{box.port}")
+
+    def test_deadline_beyond_the_timer_range_is_capped(self):
+        box = self.box()
+        bridge = self.bridge(self.target(box), env={"NANOKVM_TIMEOUT_MS": "99999999999"})
+        self.assertEqual(bridge.call("screenshot", target="box-a")["result"]["content"], [mockbox.IMAGE])
+
+    def test_jsonrpc_error_codes(self):
+        box = self.box()
+        bridge = self.bridge(self.target(box))
+        self.assertEqual(bridge.send_line("{not json")["error"]["code"], -32700)
+        self.assertEqual(bridge.send_line("[]")["error"]["code"], -32600)
+        self.assertEqual(bridge.request("resources/list")["error"]["code"], -32601)
+        self.assertEqual(bridge.request("ping")["result"], {})
+        self.assertEqual(box.requests, [])
+
     def test_ping_contacts_nothing(self):
         box = self.box()
         bridge = self.bridge(self.target(box))
@@ -222,24 +254,38 @@ class PinAndTransport(Case):
         self.assertNothingSent(elsewhere, bridge)
 
     def test_config_refusals_send_nothing(self):
-        for name, change in [
-            ("plain http", lambda url: {"url": url.replace("https:", "http:")}),
-            ("credentials in URL", lambda url: {"url": url.replace("https://", "https://user:pw@")}),
-            ("query", lambda url: {"url": url + "?x=1"}),
-            ("other path", lambda url: {"url": url.replace("/api/mcp", "/api/other")}),
-            ("pin not base64 SHA-256", lambda url: {"spki_sha256": "sha256//abc"}),
-            ("relative key path", lambda url: {"key_file": "box.key"}),
-            ("bad target name", lambda url: {"name": "box a"}),
+        url, pin, key, tools, name = (r"invalid URL for target box-a", r"invalid SPKI pin for target box-a",
+                                      r"invalid key_file for target box-a", r"invalid allow_tools for target box-a",
+                                      r"invalid or duplicate target name")
+        for case, change, message in [
+            ("plain http", lambda u: {"url": u.replace("https:", "http:")}, url),
+            ("user in URL", lambda u: {"url": u.replace("https://", "https://user@")}, url),
+            ("password in URL", lambda u: {"url": u.replace("https://", "https://:pw@")}, url),
+            ("query", lambda u: {"url": u + "?x=1"}, url),
+            ("fragment", lambda u: {"url": u + "#x"}, url),
+            ("other path", lambda u: {"url": u.replace("/api/mcp", "/api/other")}, url),
+            ("pin too short", lambda u: {"spki_sha256": "sha256//abc"}, pin),
+            ("pin not base64", lambda u: {"spki_sha256": "sha256//" + "!" * 43 + "="}, pin),
+            ("relative key path", lambda u: {"key_file": "box.key"}, key),
+            ("unknown tool in allow_tools", lambda u: {"allow_tools": ["screenshot", "shell"]}, tools),
+            ("bad target name", lambda u: {"name": "box a"}, name),
         ]:
-            with self.subTest(name):
+            with self.subTest(case):
                 box = self.box()
                 bridge = self.bridge(self.target(box, **change(box.url)))
-                self.assertIn("error", bridge.request("tools/list"))
+                answer = bridge.request("tools/list")
                 self.assertNothingSent(box, bridge)
+                self.assertRegex(answer["error"]["message"], message)
+
+    def test_duplicate_target_names_refused(self):
+        box = self.box()
+        bridge = self.bridge(self.target(box), self.target(box))
+        self.assertRegex(bridge.request("tools/list")["error"]["message"], r"invalid or duplicate target name")
+        self.assertNothingSent(box, bridge)
 
 
 class KeyFile(Case):
-    def refused(self, path_or_key, pattern, mode=0o600):
+    def refused(self, path_or_key, pattern, mode=0o600, env=None):
         box = self.box()
         entry = self.target(box)
         if path_or_key.startswith("/"):
@@ -248,10 +294,17 @@ class KeyFile(Case):
             os.chmod(entry["key_file"], mode)
             with open(entry["key_file"], "w") as fh:
                 fh.write(path_or_key)
-        bridge = self.bridge(entry)
+        bridge = self.bridge(entry, env=env)
         answer = bridge.call("screenshot", target="box-a")
         self.assertNothingSent(box, bridge)
         self.assertRegex(answer["error"]["message"], pattern)
+
+    def test_key_owned_by_another_user_refused(self):
+        # Unprivileged tests can't chown, so the bridge is told it runs as another user.
+        preload = os.path.join(self.tmp, "other-user.js")
+        with open(preload, "w") as fh:
+            fh.write("const uid = process.getuid();\nprocess.getuid = () => uid + 1;\n")
+        self.refused(KEY_A, r"unsafe key file for target box-a", env={"NODE_OPTIONS": f"--require {preload}"})
 
     def test_group_or_other_readable_key_refused(self):
         for mode in (0o640, 0o604, 0o660):
@@ -347,7 +400,16 @@ class Sessions(Case):
         self.assertEqual(box.sessions, set())
         self.assertEqual(idle.requests, [])
 
-    def test_a_dark_box_does_not_hold_the_exit(self):
+    def test_a_box_that_never_answers_the_delete_costs_one_deadline(self):
+        box = self.box(hang_delete=True)
+        bridge = self.bridge(self.target(box), env={"NANOKVM_TIMEOUT_MS": "500"})
+        bridge.call("screenshot", target="box-a")
+        started = time.monotonic()
+        self.assertEqual(bridge.close(), 0)
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertEqual(box.requests[-1].method, "DELETE")
+
+    def test_a_stopped_box_does_not_hold_the_exit(self):
         box = self.box()
         bridge = self.bridge(self.target(box), env={"NANOKVM_TIMEOUT_MS": "500"})
         bridge.call("screenshot", target="box-a")
@@ -355,6 +417,34 @@ class Sessions(Case):
         started = time.monotonic()
         self.assertEqual(bridge.close(), 0)
         self.assertLess(time.monotonic() - started, 3)
+        self.assertNotEqual(box.requests[-1].method, "DELETE")
+
+    def test_404_without_a_session_is_not_a_lost_session(self):
+        box = self.box(no_route=True)
+        bridge = self.bridge(self.target(box))
+        self.assertRegex(bridge.error("screenshot", target="box-a"), r"box-a has no MCP endpoint at /api/mcp \(HTTP 404\)")
+        self.assertEqual(len(box.requests), 1)
+
+    def test_session_left_half_open_is_deleted_on_close(self):
+        box = self.box(fail_initialized=True)
+        bridge = self.bridge(self.target(box))
+        self.assertRegex(bridge.error("screenshot", target="box-a"), r"remote HTTP 500 for box-a")
+        self.assertEqual(bridge.close(), 0)
+        self.assertIn(("DELETE", "session-1"), [(r.method, r.session) for r in box.requests])
+        self.assertEqual(box.sessions, set())
+
+    def test_session_of_a_replaced_entry_is_deleted_on_close(self):
+        old = self.box()
+        new = self.box(cert="b", api_key=KEY_B)
+        bridge = self.bridge(self.target(old))
+        bridge.call("screenshot", target="box-a")
+        bridge.write([self.target(new, key=KEY_B, cert="b", key_name="box-a-new.key")])
+        bridge.call("screenshot", target="box-a")
+        self.assertEqual(bridge.close(), 0)
+        self.assertEqual((old.requests[-1].method, old.requests[-1].session, old.requests[-1].auth),
+                         ("DELETE", "session-1", f"Bearer {KEY_A}"))
+        self.assertEqual(new.requests[-1].method, "DELETE")
+        self.assertEqual((old.sessions, new.sessions), (set(), set()))
 
 
 class Statuses(Case):
@@ -375,6 +465,7 @@ class Statuses(Case):
         box = self.box(status=500)
         bridge = self.bridge(self.target(box))
         self.assertRegex(bridge.error("screenshot", target="box-a"), r"remote HTTP 500 for box-a")
+        self.assertEqual(len(box.requests), 1)
 
     def test_response_too_large(self):
         box = self.box(huge=True)
@@ -434,8 +525,9 @@ class Tools(Case):
         self.assertNotIn("speaker_read", bridge.tools())
 
     def test_tools_the_bridge_does_not_know_are_not_bridged(self):
-        # Memory Fabric adds its own tools to a box's MCP endpoint (server/service/ai/memfab_bridge.go).
-        extra = [{"name": name, "inputSchema": {"type": "object"}} for name in ("read_memory", "search_memory", "commit")]
+        # Memory Fabric adds its own tools to a box's MCP endpoint (NanoKVM-Go server/service/ai/memfab_bridge.go,
+        # memfab/internal/mcp/http.go), some of which read text recognized on the screen.
+        extra = [{"name": name, "inputSchema": {"type": "object"}} for name in ("read_memory", "search_captures", "current_context")]
         box = self.box(tools=[*mockbox.DEVICE_TOOLS, *extra])
         bridge = self.bridge(self.target(box))
         self.assertEqual(sorted(bridge.tools()), sorted(["nanokvm_targets", *CONSOLE_TOOLS]))

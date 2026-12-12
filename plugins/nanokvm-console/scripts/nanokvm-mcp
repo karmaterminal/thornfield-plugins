@@ -29,9 +29,12 @@ const STATUS_ERRORS = {
 };
 // Target name -> { id, target }: the session this process opened on that box.
 const sessions = new Map();
+// Sessions this process opened and no longer uses (setup failed, or the target's entry changed): ended at exit.
+const retired = [];
 // Each HTTP request has one fixed deadline, from connect through the last response byte. Bytes the box
 // sends meanwhile (a slow handshake, SSE keep-alives) don't extend it: every call shares one serial queue.
-const TIMEOUT_MS = /^[1-9][0-9]*$/.test(process.env.NANOKVM_TIMEOUT_MS || '') ? Number(process.env.NANOKVM_TIMEOUT_MS) : 15000;
+// Node runs a longer timer at once, so the deadline stops at the largest it can wait.
+const TIMEOUT_MS = /^[1-9][0-9]*$/.test(process.env.NANOKVM_TIMEOUT_MS || '') ? Math.min(Number(process.env.NANOKVM_TIMEOUT_MS), 2147483647) : 15000;
 let nextRemoteId = 1;
 // Tool name -> the boxes the last tools/list listed for it. Null until a listing; then a call goes only there.
 let listed = null;
@@ -52,7 +55,8 @@ function config() {
     if (typeof entry.key_file !== 'string' || !path.isAbsolute(entry.key_file)) throw Error(`invalid key_file for target ${entry.name}`);
     const allow = entry.allow_tools === undefined ? [...DEFAULT_TOOLS] : entry.allow_tools;
     if (!Array.isArray(allow) || allow.some((tool) => !ALL_TOOLS.has(tool))) throw Error(`invalid allow_tools for target ${entry.name}`);
-    return { name: entry.name, url, pin, keyFile: entry.key_file, allow: new Set(allow) };
+    // URL keeps an IPv6 literal's brackets in hostname; connections need the bare address.
+    return { name: entry.name, url, host: url.hostname.replace(/^\[(.*)\]$/, '$1'), port: Number(url.port || 443), pin, keyFile: entry.key_file, allow: new Set(allow) };
   });
 }
 
@@ -75,7 +79,7 @@ function readKey(target) {
 function pinnedAgent(target, sockets) {
   const agent = new https.Agent({ keepAlive: false });
   agent.createConnection = (_options, callback) => {
-    const socket = tls.connect({ host: target.url.hostname, port: Number(target.url.port || 443), rejectUnauthorized: false, servername: net.isIP(target.url.hostname) ? undefined : target.url.hostname });
+    const socket = tls.connect({ host: target.host, port: target.port, rejectUnauthorized: false, servername: net.isIP(target.host) ? undefined : target.host });
     sockets.add(socket);
     let done = false;
     const finish = (error, connected) => { if (!done) { done = true; callback(error, connected); } };
@@ -107,7 +111,7 @@ function exchange(target, method, payload, session) {
     const headers = { 'Authorization': `Bearer ${key}` };
     if (body !== undefined) Object.assign(headers, { 'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream', 'Content-Length': Buffer.byteLength(body) });
     if (session) headers['Mcp-Session-Id'] = session;
-    const request = https.request({ hostname: target.url.hostname, port: target.url.port || 443, path: target.url.pathname, method, headers, agent }, (response) => {
+    const request = https.request({ hostname: target.host, port: target.port, path: target.url.pathname, method, headers, agent }, (response) => {
       const chunks = [];
       let size = 0;
       response.on('data', (chunk) => { size += chunk.length; if (size > MAX_RESPONSE_BYTES) response.destroy(Error(`MCP response too large from ${target.name}: over 8 MiB; ask for a lower quality or a crop`)); else chunks.push(chunk); });
@@ -115,7 +119,8 @@ function exchange(target, method, payload, session) {
       response.on('end', () => {
         const status = response.statusCode;
         if (status >= 300 && status < 400) return reject(Error(`redirect refused for ${target.name}: HTTP ${status}`));
-        if (status === 404) return reject(Object.assign(Error(`session expired for ${target.name}`), { sessionExpired: true }));
+        // 404 is how the box's MCP SDK answers a session it doesn't know. Without a session, there is no endpoint.
+        if (status === 404) return reject(session ? Object.assign(Error(`session expired for ${target.name}`), { sessionExpired: true }) : Error(`${target.name} has no MCP endpoint at ${target.url.pathname} (HTTP 404)`));
         if (STATUS_ERRORS[status]) return reject(Error(STATUS_ERRORS[status](target.name)));
         if (status < 200 || status >= 300) return reject(Error(`remote HTTP ${status} for ${target.name}`));
         resolve({ type: response.headers['content-type'] || '', body: Buffer.concat(chunks).toString('utf8'), session: response.headers['mcp-session-id'] });
@@ -158,14 +163,17 @@ async function initialize(target) {
   const response = await rpc(target, { jsonrpc: '2.0', id, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'nanokvm-console', version: VERSION } } });
   if (response.value.error) throw Error(`remote initialize failed for ${target.name}`);
   if (!response.session) throw Error(`remote omitted session id for ${target.name}`);
-  await rpc(target, { jsonrpc: '2.0', method: 'notifications/initialized' }, response.session);
+  try { await rpc(target, { jsonrpc: '2.0', method: 'notifications/initialized' }, response.session); }
+  catch (error) { retired.push({ id: response.session, target }); throw error; }
   sessions.set(target.name, { id: response.session, target });
   return response.session;
 }
 
 async function remote(target, method, params) {
   const cached = sessions.get(target.name);
-  let session = cached?.target.url.href === target.url.href && cached?.target.pin === target.pin ? cached.id : await initialize(target);
+  const current = cached?.target.url.href === target.url.href && cached?.target.pin === target.pin;
+  if (cached && !current) { sessions.delete(target.name); retired.push(cached); }
+  let session = current ? cached.id : await initialize(target);
   // Only HTTP 404 says the box no longer knows the session (it restarted): its MCP SDK answers an unknown
   // Mcp-Session-Id with 404 before reading the request, so the request is sent once more on a new session.
   // A JSON-RPC error answers the request itself, which the box may already have carried out: it is reported,
@@ -185,8 +193,9 @@ async function remote(target, method, params) {
 
 // A box keeps a session until it is deleted or the box restarts (NanoKVM-Go sets no idle timeout), so the
 // bridge ends its sessions when the client closes its input. A box that doesn't answer costs one deadline.
+// A retired session is deleted with the entry it was opened under: that URL, pin and key file.
 async function closeSessions() {
-  const open = [...sessions.values()];
+  const open = [...sessions.values(), ...retired.splice(0)];
   sessions.clear();
   await Promise.all(open.map(({ id, target }) => Promise.resolve().then(() => exchange(target, 'DELETE', undefined, id)).catch(() => {})));
 }
@@ -251,16 +260,21 @@ async function handle(message) {
     const { target: _ignored, ...remoteArgs } = args;
     return await remote(target, 'tools/call', { name, arguments: remoteArgs });
   }
-  throw Error(`method not found: ${message.method}`);
+  throw Object.assign(Error(`method not found: ${message.method}`), { rpcCode: -32601 });
 }
+
+function reply(fields) { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...fields }) + '\n'); }
 
 const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 let chain = Promise.resolve();
 input.on('line', (line) => {
+  if (!line.trim()) return;
   chain = chain.then(async () => {
     let message;
-    try { message = JSON.parse(line); const result = await handle(message); if (message.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }) + '\n'); }
-    catch (error) { if (message?.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: error.message } }) + '\n'); }
+    try { message = JSON.parse(line); } catch { return reply({ id: null, error: { code: -32700, message: 'parse error' } }); }
+    if (!message || typeof message !== 'object' || Array.isArray(message)) return reply({ id: null, error: { code: -32600, message: 'invalid request' } });
+    try { const result = await handle(message); if (message.id !== undefined) reply({ id: message.id, result }); }
+    catch (error) { if (message.id !== undefined) reply({ id: message.id, error: { code: error.rpcCode ?? -32000, message: error.message } }); }
   });
 });
 input.on('close', () => { chain = chain.then(closeSessions).catch(() => {}); });

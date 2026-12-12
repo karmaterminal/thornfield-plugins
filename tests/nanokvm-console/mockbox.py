@@ -76,7 +76,7 @@ class Request:
 
 
 class Box:
-    def __init__(self, cert, *, api_key, tools=None, json_responses=False, **faults):
+    def __init__(self, cert, *, api_key, tools=None, json_responses=False, host="127.0.0.1", **faults):
         self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self.context.load_cert_chain(cert[0], cert[1])
         self.api_key = api_key
@@ -90,9 +90,9 @@ class Box:
         self.initializations = 0
         self.lock = threading.Lock()
         self.ids = itertools.count(1)
-        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.listener = socket.create_server((host, 0), family=socket.AF_INET6 if ":" in host else socket.AF_INET)
         self.port = self.listener.getsockname()[1]
-        self.url = f"https://127.0.0.1:{self.port}/api/mcp"
+        self.url = f"https://{f'[{host}]' if ':' in host else host}:{self.port}/api/mcp"
         self.running = True
         threading.Thread(target=self._accept, daemon=True).start()
 
@@ -105,7 +105,12 @@ class Box:
             self.sessions.clear()
 
     def stop(self):
+        # shutdown() wakes the accept() blocked in another thread; close() alone leaves it listening.
         self.running = False
+        try:
+            self.listener.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         self.listener.close()
 
     def _accept(self):
@@ -198,6 +203,8 @@ class Box:
             return self._send(conn, 302, [("Location", faults["redirect_to"])])
         if faults.get("status"):
             return self._text(conn, faults["status"], "failure")
+        if faults.get("no_route"):
+            return self._text(conn, 404, "404 page not found")
         if faults.get("mcp_disabled"):
             return self._json(conn, 403, {"error": "MCP service is disabled"})
         auth = req.auth or ""
@@ -219,6 +226,9 @@ class Box:
         if session and not known:
             return self._text(conn, 404, "session not found")
         if req.method == "DELETE":
+            if faults.get("hang_delete"):
+                time.sleep(30)
+                return None
             if not session:
                 return self._text(conn, 400, "Bad Request: DELETE requires an Mcp-Session-Id header")
             with self.lock:
@@ -228,6 +238,8 @@ class Box:
             return self._send(conn, 405, [("Allow", "GET, POST, DELETE")])
         message = req.message
         if "id" not in message:
+            if faults.get("fail_initialized") and message.get("method") == "notifications/initialized":
+                return self._text(conn, 500, "failure")
             return self._send(conn, 202)
         rid, method, params = message["id"], message.get("method"), message.get("params") or {}
         if method == "initialize":

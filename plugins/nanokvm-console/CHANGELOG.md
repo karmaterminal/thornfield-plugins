@@ -9,6 +9,8 @@
   box generates. Redirects are refused, and every HTTP request has a fixed deadline.
 - Only HTTP 404 counts as a lost session: the request is sent once more on a new session. A JSON-RPC
   error is reported and never resent, and a reply that ends without its answer is an error. The bridge
-  deletes its sessions when its client closes.
+  deletes every session it opened when its client closes, including one whose setup failed.
+- Accepts IPv6 literal URLs, caps `NANOKVM_TIMEOUT_MS` at the longest timer Node can run, and answers
+  malformed input with JSON-RPC parse and method errors.
 - Added the operating skill, the SSH pin procedure and tests against mock boxes that answer as
   NanoKVM-Go does.

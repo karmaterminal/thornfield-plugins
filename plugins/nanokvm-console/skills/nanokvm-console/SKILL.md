@@ -12,8 +12,9 @@ Code their names begin `mcp__plugin_nanokvm-console_nanokvm-console__`. Every to
 
 ## Before any input
 
-1. Call `nanokvm_targets` to see the configured boxes (name, host and SPKI pin). If the request doesn't
-   say which box, ask; don't guess from a name.
+1. Call `nanokvm_targets` to see the configured boxes (name, host and SPKI pin). Operate only the
+   machine you were asked to operate. If the request doesn't say which box, ask; don't guess from a
+   name. A machine someone else is responsible for needs that person's go-ahead first.
 2. Take a full `screenshot`. Check that it shows the intended machine and the expected screen before
    sending anything. A black or "no signal" image means there is nothing to act on yet.
 
@@ -50,7 +51,8 @@ Code their names begin `mcp__plugin_nanokvm-console_nanokvm-console__`. Every to
 | `unsafe or missing key file`, `unsafe key file`, `invalid key token` | The operator's key file for that box needs fixing. Never ask for, read or print the key. |
 | `rejected the API key (HTTP 401)` | The key file doesn't match the box's current key. The operator copies it again from the box's AI settings. |
 | `refused MCP access (HTTP 403)` | The box's MCP service is off. |
-| `session expired` | The box restarted twice in a row. Take a screenshot once it answers. |
+| `has no MCP endpoint` | The address doesn't reach a NanoKVM's MCP service. Report it to the operator. |
+| `session expired` | The box lost the session twice running (it restarted, or something else answers there). Take a screenshot once it answers. |
 | `remote tools/call failed`, `returned no response` | The call may or may not have happened. Take a screenshot before deciding on the next step. |
 | `was not listed for <box>` | That box failed the last tool listing or offers another schema. Once it answers, reconnect the server (in Claude Code, from `/mcp`). Don't reshape arguments by hand. |
 | `remote deadline of … ms exceeded` | The box is unreachable or stuck. Report it rather than retrying in a loop. |

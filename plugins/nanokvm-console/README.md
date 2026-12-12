@@ -54,7 +54,8 @@ mkdir -p -m 700 ~/.config/nanokvm/keys
 ```
 
 The file must hold exactly the key: no newline, no spaces, no placeholder. The bridge refuses anything
-else, a file that a group or other users can read, a symlink, and a file that isn't yours.
+else, a file that a group or other users can read, a file that isn't yours, and a symlink in place of
+the file. It doesn't check the directories above the file, so keep them private, as above.
 
 **3. Read the box's pin over SSH.** The box's TLS key pair is `/etc/kvm/server.crt` and
 `/etc/kvm/server.key` (the `cert` entries in `/etc/kvm/server.yaml` can name other files). Read the
@@ -95,7 +96,8 @@ the same way.
 ```
 
 - `name`: letters, digits, `-` and `_`. The agent picks a box by this name.
-- `url`: `https`, the box's host (and port, if not 443), path `/api/mcp`, nothing else.
+- `url`: `https`, the box's host name or address (an IPv6 address in brackets), the port if not 443,
+  and the path `/api/mcp`. Nothing else: no user, query or fragment.
 - `spki_sha256`: the pin from step 3, with or without the `sha256//` prefix.
 - `key_file`: an absolute path.
 - `allow_tools` (optional): the tools this box may get. The default is the six console tools.
@@ -152,8 +154,9 @@ each tool at most once every 20 ms.
 | `invalid key token` | The key file doesn't hold exactly one NanoKVM API key. Copy it again from the box's AI settings. |
 | `NAME rejected the API key (HTTP 401)` | The key file doesn't match the box's current key, which may have been regenerated. |
 | `NAME refused MCP access (HTTP 403)` | The box's MCP service is off. |
+| `NAME has no MCP endpoint at /api/mcp (HTTP 404)` | The host answered, but not as a NanoKVM-Go box with MCP: wrong address, or firmware without it. |
 | `redirect refused` | The URL must reach the box's MCP endpoint directly. |
-| `session expired for NAME` | The box restarted. The bridge opens a new session and sends the request once more; this error means the second session was refused too. |
+| `session expired for NAME` | The box no longer knew the bridge's session, and then didn't know the new one either: it restarted again, or something else answers at that address. (After one restart the bridge opens a new session and sends the request once more on its own.) |
 | `remote tools/call failed for NAME: code N` | The box answered the call with an error. The bridge never resends a call that got an answer, because the box may already have carried it out. Take a screenshot before trying again. |
 | `returned no response` | The box ended the reply without answering, for example because its service stopped mid-call. Take a screenshot to see whether the input happened. |
 | `was not listed for NAME` | That box failed the last tool listing, or offers the tool with another schema than the first box that does (the server's stderr says which). Reconnect the server once the box answers. |
@@ -167,8 +170,11 @@ each tool at most once every 20 ms.
   `NANOKVM_TIMEOUT_MS` needs a larger deadline.
 - The pin replaces name and date checks on the certificate: the box's own certificate names
   `localhost` and lasts ten years.
-- The box keeps an MCP session until it is deleted or the box restarts. The bridge deletes its sessions
-  when its client closes the server's input. A bridge that is killed leaves them until the box restarts.
+- The box keeps an MCP session until it is deleted or the box restarts. The bridge deletes every
+  session it opened when its client closes the server's input, including one whose setup failed or
+  whose entry changed. A bridge that is killed leaves them until the box restarts.
+- A client's cancellation of a call is not passed on: the call runs until the box answers or the
+  deadline passes.
 - The tool list is fixed when the client lists tools. The bridge doesn't relay a box's list-changed
   notifications.
 - Not on Windows: the key file checks use POSIX ownership and permission bits.
