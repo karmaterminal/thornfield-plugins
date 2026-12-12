@@ -193,7 +193,7 @@ async function initialize(target) {
   const reply = await exchange(target, 'POST', payload);
   const opened = reply.session ? { id: reply.session, target, keyHash: reply.keyHash } : null;
   try {
-    if (decodeResponse(reply, target, payload).error) throw Error(`remote initialize failed for ${target.name}`);
+    if (!('result' in decodeResponse(reply, target, payload))) throw Error(`remote initialize failed for ${target.name}`);
     if (!opened) throw Error(`remote omitted session id for ${target.name}`);
     await rpc(target, { jsonrpc: '2.0', method: 'notifications/initialized' }, opened.id);
   } catch (error) { if (opened) retired.push(opened); throw error; }
@@ -212,9 +212,10 @@ async function remote(target, method, params) {
   // never sent again. So is a reply decodeResponse refuses.
   for (let attempt = 0; ; attempt++) {
     try {
-      const result = (await rpc(target, { jsonrpc: '2.0', id: nextRemoteId++, method, params }, session)).value;
-      if (result.error) throw Error(`remote ${method} failed for ${target.name}: code ${result.error.code}`);
-      return result.result;
+      // A well-formed answer has a result or an error, never both.
+      const answer = (await rpc(target, { jsonrpc: '2.0', id: nextRemoteId++, method, params }, session)).value;
+      if (!('result' in answer)) throw Error(`remote ${method} failed for ${target.name}: code ${answer.error.code}`);
+      return answer.result;
     } catch (error) {
       if (!error.sessionExpired || attempt === 1) throw error;
       sessions.delete(target.name);
