@@ -3,6 +3,41 @@
 A small, curated plugin marketplace for Claude Code or GitHub Copilot CLI. Each plugin is general-purpose,
 self-contained, MIT licensed, and tested in CI on every change.
 
+## Codex marketplace
+
+The opt-in Codex catalog currently offers the instructions-only causal proof workflow. It is separate from the
+Claude Code catalog; entries with hooks, MCP servers, or other
+runtime-specific components are not included in this initial catalog.
+
+On the machine/account running your Codex client, register the repository:
+
+```bash
+codex plugin marketplace add karmaterminal/thornfield-plugins
+codex plugin list --marketplace thornfield-plugins
+```
+
+For OpenClaw's **native Codex** runtime, the marketplace must be visible to
+the gateway's Codex app-server, not just to a separate terminal's Codex
+profile. A conversation bound to a checkout can also discover its
+`.agents/plugins/marketplace.json` directly. In that Codex conversation,
+the owner or a gateway admin sends:
+
+```text
+/codex plugins available causal-bug-proof
+/codex plugins install causal-bug-proof@thornfield-plugins
+/codex plugins status causal-bug-proof@thornfield-plugins
+```
+
+Start a new Codex conversation to verify a skill is visible; plugin status
+alone does not check skills. No gateway restart is required for this
+Codex-policy change. Refresh a configured Git marketplace with
+`codex plugin marketplace upgrade thornfield-plugins`; that refreshes the catalog,
+not the installed plugin or OpenClaw policy by itself.
+
+This is not the same as `openclaw plugins install`, which installs an
+OpenClaw bundle and can serve non-Codex runtimes. Use one route per skill on
+a seat to avoid publishing two copies.
+
 ## Add the marketplace
 
 In Claude Code:
