@@ -54,9 +54,12 @@ source-, run-, tick- and binding-bound pending record before any send;
 receiving or inferring again. The injected `settle_pending` requires durable
 sink receipts for every saved key and payload digest, then durably records a
 settled sidecar. A no-replace, source/run/tick-indexed election record is
-persisted in the custody directory before the pending record; if custody is
-interrupted there, the tick blocks for manual recovery rather than being
-re-elected at the same or a different path in that directory. These records remain
+persisted in the custody directory right after the pending record. Nothing can be
+sent without it. If custody is interrupted between the two, `recover_pending`
+elects the saved text without receiving or inferring again. The first election
+record wins: a different text for the same tick is refused at the same or a
+different path in that directory. An election record whose pending record is gone
+still blocks for manual recovery. These records remain
 the local election ledger. The next tick uses a distinct path there only after the
 prior tick's pending and settled records validate and its saved `after` equals
 the supplied next take. `local_delivery_sink.py` is an offline SQLite specimen
