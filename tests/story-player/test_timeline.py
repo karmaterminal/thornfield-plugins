@@ -27,6 +27,29 @@ def source_bytes():
 
 
 class TimelineTests(unittest.TestCase):
+    def test_later_juncture_overrides_earlier_even_when_authored_first(self):
+        obj = json.loads(source_bytes())
+        obj["facts"] = {"signal": "dark"}
+        obj["junctures"] = [
+            {"tick": 1, "stream": "controller", "options": ["white", "dark"],
+             "default": "white", "fact": "signal",
+             "values": {"white": "white", "dark": "dark"}},
+            {"tick": 0, "stream": "controller", "options": ["amber", "dark"],
+             "default": "amber", "fact": "signal",
+             "values": {"amber": "amber", "dark": "dark"}},
+        ]
+        source = read_timeline(json.dumps(obj).encode())
+        observed = []
+
+        def infer(frame):
+            observed.append(frame.facts["signal"])
+            return (Record(frame.tick, "action", frame.facts["signal"]),)
+
+        take = advance_timeline(source, start_timeline(source), listen=(), infer=infer)
+        take = advance_timeline(source, take, listen=(), infer=infer)
+        self.assertEqual(observed, ["amber", "white"])
+        self.assertEqual([r.text for r in take.sung], ["amber", "white"])
+
     def test_recorded_vote_or_declared_default_changes_shared_fact_for_both_outputs(self):
         obj = json.loads(source_bytes())
         obj["ticks"] = 3
