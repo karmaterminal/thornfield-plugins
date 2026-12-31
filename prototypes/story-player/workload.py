@@ -62,8 +62,9 @@ def play_one_tick(
 ) -> TimelineTake:
     """Elect, infer, save, then send. The sink must deduplicate delivery keys.
 
-    A failed save sends nothing. A failed send leaves a saved take and must be
-    recovered from that take without re-inference by a future dispatcher.
+    Legacy injected callback slice, not crash-recoverable: a saved take alone
+    lacks the original run and channel bindings. Use pending_tick.prepare_tick
+    and retry_pending for local custody. A failed save here sends nothing.
     """
     _validate(source, take, invocation)
     inputs = []
