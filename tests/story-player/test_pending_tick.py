@@ -11,7 +11,8 @@ import hashlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "prototypes/story-player"))
 from pending_tick import (DeliveryReceipt, delivery_payload_sha256, load_pending,
-                          prepare_tick, retry_pending, settle_pending)
+                          prepare_tick, recover_pending, retry_pending,
+                          settle_pending)
 from local_delivery_sink import LocalDeliverySink, drive_local_pending
 from timeline import (Record, TimelineError, advance_timeline, dump_timeline_take,
                       read_timeline, start_timeline)
@@ -279,7 +280,7 @@ class PendingTickTests(unittest.TestCase):
         source, invocation = fixture()
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "pending.json"
-            order = []
+            order, published = [], []
             real_fsync, real_link = os.fsync, os.link
 
             def observed_fsync(fd):
@@ -289,6 +290,7 @@ class PendingTickTests(unittest.TestCase):
 
             def observed_link(src, dst):
                 order.append("link")
+                published.append(Path(dst).name)
                 return real_link(src, dst)
 
             with patch("pending_tick.os.fsync", side_effect=observed_fsync), \
@@ -297,6 +299,8 @@ class PendingTickTests(unittest.TestCase):
                              receive=lambda *_: (),
                              infer=lambda frame: (Record(frame.tick, "action", "step"),))
             self.assertEqual(order, ["fsync-file", "link", "fsync-dir"] * 2)
+            self.assertEqual(published[0], "pending.json")
+            self.assertTrue(published[1].startswith(".elected-"))
 
     def test_racing_record_is_never_replaced(self):
         source, invocation = fixture()
@@ -311,8 +315,188 @@ class PendingTickTests(unittest.TestCase):
                 prepare_tick(source, start_timeline(source), invocation, path,
                              receive=lambda *_: (), infer=competing_infer)
             self.assertEqual(path.read_bytes(), b"another election")
-            self.assertEqual(len(list(Path(tmp).glob(".elected-*"))), 1)
+            self.assertEqual(list(Path(tmp).glob(".elected-*")), [])
             self.assertTrue(path.exists())
+
+    def test_restart_after_a_stop_at_any_step_keeps_the_saved_text(self):
+        """Stop at every call that touches the disk, start again, finish the tick."""
+        class Stop(BaseException):
+            pass
+
+        source, invocation = fixture()
+        start = start_timeline(source)
+
+        def play(folder, stop):
+            path, steps, asked = folder / "pending.json", [], []
+
+            def stopping(real, name):
+                def inner(*args, **kwargs):
+                    for when in ("before", "after"):
+                        if when == "after":
+                            result = real(*args, **kwargs)
+                        steps.append(f"{when} {name}")
+                        if len(steps) == stop:
+                            raise Stop
+                        if stop and len(steps) > stop:
+                            raise Stop  # Ended means ended: no clean-up either.
+                    return result
+                return inner
+
+            def infer(frame):
+                asked.append(frame.tick)
+                return (Record(frame.tick, "action", f"text {len(told) + len(asked)}"),)
+
+            sink = LocalDeliverySink(folder / "sink.sqlite")
+            try:
+                with patch("pending_tick.os.link", stopping(os.link, "link")), \
+                     patch("pending_tick.os.fsync", stopping(os.fsync, "fsync")), \
+                     patch("pending_tick.os.unlink", stopping(os.unlink, "unlink")), \
+                     patch("pending_tick.tempfile.mkstemp",
+                           stopping(tempfile.mkstemp, "mkstemp")):
+                    if path.exists():
+                        recover_pending(source, start, invocation, path)
+                    else:
+                        prepare_tick(source, start, invocation, path,
+                                     receive=lambda *_: (), infer=infer)
+                    drive_local_pending(source, invocation, path, sink)
+            except Stop:
+                pass
+            finally:
+                told.extend(asked)
+                rows = sink.connection.execute("SELECT payload FROM deliveries").fetchall()
+                sink.close()
+            return steps, asked, [json.loads(row[0])["record"]["text"] for row in rows]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            told = []
+            total = len(play(Path(tmp), 0)[0])
+        self.assertGreater(total, 20)
+        for stop in range(1, total + 1):
+            with self.subTest(stop=stop), tempfile.TemporaryDirectory() as tmp:
+                folder, told = Path(tmp), []
+                _, _, before = play(folder, stop)
+                saved = (folder / "pending.json").exists()
+                _, asked, after = play(folder, 0)
+                self.assertEqual(asked, [] if saved else [0])
+                self.assertEqual(after, ["text 1" if saved else "text 2"])
+                self.assertIn(before, ([], after))
+
+    def test_only_the_first_election_counts_among_saved_texts(self):
+        source, invocation = fixture()
+        start = start_timeline(source)
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [Path(tmp) / "one.json", Path(tmp) / "two.json"]
+            for path in paths:  # Two writers, both stopped before their marker.
+                with patch("pending_tick._elect", side_effect=KeyboardInterrupt):
+                    with self.assertRaises(KeyboardInterrupt):
+                        prepare_tick(source, start, invocation, path, receive=lambda *_: (),
+                                     infer=lambda f, p=path: (Record(f.tick, "action", p.name),))
+            with self.assertRaises(TimelineError):  # Saved, not elected: never sent.
+                retry_pending(source, invocation, paths[0], send=lambda *_: self.fail("sent"))
+            won = recover_pending(source, start, invocation, paths[1])
+            self.assertEqual(won.after.sung[0].text, "two.json")
+            with self.assertRaisesRegex(TimelineError, "another text"):
+                recover_pending(source, start, invocation, paths[0])
+            with self.assertRaises(TimelineError):
+                retry_pending(source, invocation, paths[0], send=lambda *_: self.fail("sent"))
+            self.assertEqual(recover_pending(source, start, invocation, paths[1]), won)
+
+    def test_a_writer_overtaken_while_the_model_answers_elects_nothing(self):
+        source, invocation = fixture()
+        start = start_timeline(source)
+        with tempfile.TemporaryDirectory() as tmp:
+            slow, fast = Path(tmp) / "slow.json", Path(tmp) / "fast.json"
+
+            def overtaken(frame):
+                prepare_tick(source, start, invocation, fast, receive=lambda *_: (),
+                             infer=lambda f: (Record(f.tick, "action", "fast"),))
+                return (Record(frame.tick, "action", "slow"),)
+
+            with self.assertRaisesRegex(TimelineError, "another text"):
+                prepare_tick(source, start, invocation, slow,
+                             receive=lambda *_: (), infer=overtaken)
+            sent = []
+            retry_pending(source, invocation, fast, send=sent.append)
+            self.assertEqual([d.record.text for d in sent], ["fast"])
+            with self.assertRaises(TimelineError):
+                retry_pending(source, invocation, slow, send=lambda *_: self.fail("sent"))
+
+    def test_writer_and_recovery_of_the_same_file_agree(self):
+        import pending_tick
+        source, invocation = fixture()
+        start = start_timeline(source)
+        real_elect = pending_tick._elect
+        with tempfile.TemporaryDirectory() as tmp:
+            path, recovered = Path(tmp) / "pending.json", []
+
+            def recovered_first(*args):
+                with patch("pending_tick._elect", real_elect):
+                    recovered.append(recover_pending(source, start, invocation, path))
+                return real_elect(*args)
+
+            with patch("pending_tick._elect", side_effect=recovered_first):
+                pending = prepare_tick(source, start, invocation, path, receive=lambda *_: (),
+                                       infer=lambda f: (Record(f.tick, "action", "step"),))
+            self.assertEqual(recovered, [pending])
+            self.assertEqual(load_pending(source, invocation, path), pending)
+
+    def test_recovery_refuses_what_a_crash_cannot_have_left(self):
+        source, invocation = fixture()
+        start = start_timeline(source)
+
+        def infer(frame):
+            return (Record(frame.tick, "action", "step"),)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pending.json"
+            with self.assertRaises(FileNotFoundError):
+                recover_pending(source, start, invocation, path)
+            pending = prepare_tick(source, start, invocation, path,
+                                   receive=lambda *_: (), infer=infer)
+            with self.assertRaisesRegex(TimelineError, "does not follow"):
+                other = advance_timeline(source, start, listen=(), infer=lambda _: ())
+                recover_pending(source, other, invocation, path)
+            marker = next(Path(tmp).glob(".elected-*"))
+            settle_pending(source, invocation, path, tuple(
+                DeliveryReceipt(d.key, delivery_payload_sha256(d)) for d in pending.deliveries))
+            marker.unlink()
+            with self.assertRaisesRegex(TimelineError, "missing"):
+                recover_pending(source, start, invocation, path)
+            self.assertFalse(marker.exists())
+        with tempfile.TemporaryDirectory() as tmp:
+            first, second = Path(tmp) / "0.json", Path(tmp) / "1.json"
+            pending = prepare_tick(source, start, invocation, first,
+                                   receive=lambda *_: (), infer=infer)
+            later = Invocation(invocation.run_id, source.id, 1, invocation.listen, invocation.sing)
+            with patch("pending_tick._require_previous_settled"), \
+                 patch("pending_tick._elect", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    prepare_tick(source, pending.after, later, second,
+                                 receive=lambda *_: (), infer=infer)
+            with self.assertRaisesRegex(TimelineError, "not settled"):
+                recover_pending(source, pending.after, later, second)
+
+    def test_no_room_refuses_before_anyone_is_asked(self):
+        source, invocation = fixture()
+        start = start_timeline(source)
+        free = 1024 * 1024 - len(dump_timeline_take(start))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pending.json"
+            for reserve in (0, -1, True, 1.5, 1024 * 1024 + 1, free + 1):
+                with self.subTest(reserve=reserve), self.assertRaises(TimelineError):
+                    prepare_tick(source, start, invocation, path, reserve=reserve,
+                                 receive=lambda *_: self.fail("received"),
+                                 infer=lambda *_: self.fail("inferred"))
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+            # An answer that uses the whole reserve still fits, to the last byte.
+            frame = len(dump_timeline_take(advance_timeline(
+                source, start, listen=(), infer=lambda f: (Record(f.tick, "action", ""),))))
+            text = "x" * (1024 * 1024 - frame)
+            pending = prepare_tick(source, start, invocation, path, reserve=free,
+                                   receive=lambda *_: (),
+                                   infer=lambda f: (Record(f.tick, "action", text),))
+            self.assertEqual(len(dump_timeline_take(pending.after)), 1024 * 1024)
+            self.assertEqual(load_pending(source, invocation, path), pending)
 
     def test_non_ascii_take_reopens_with_canonical_byte_size(self):
         source, invocation = fixture()

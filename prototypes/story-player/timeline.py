@@ -9,6 +9,11 @@ import hashlib
 import json
 
 
+# A saved take holds at most this much. Longer than that, it cannot be reopened.
+TAKE_BYTES = 1024 * 1024
+TAKE_RECORDS = 4096
+
+
 class TimelineError(ValueError):
     pass
 
@@ -166,7 +171,7 @@ def dump_timeline_take(take: TimelineTake) -> bytes:
 
 def load_timeline_take(source: Timeline, raw: bytes) -> TimelineTake:
     """Reopen without inference, and reject altered source or invalid streams."""
-    if not isinstance(raw, bytes) or not 1 <= len(raw) <= 1024 * 1024:
+    if not isinstance(raw, bytes) or not 1 <= len(raw) <= TAKE_BYTES:
         raise TimelineError("invalid take bytes")
     try:
         obj = json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs)
@@ -179,7 +184,7 @@ def load_timeline_take(source: Timeline, raw: bytes) -> TimelineTake:
         groups = []
         for key, direction in (("listened", "listen"), ("sung", "sing")):
             items = obj[key]
-            if not isinstance(items, list) or len(items) > 4096:
+            if not isinstance(items, list) or len(items) > TAKE_RECORDS:
                 raise TimelineError("invalid take records")
             records = []
             for item in items:

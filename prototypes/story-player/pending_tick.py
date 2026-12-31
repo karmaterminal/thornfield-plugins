@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 from typing import Callable
 
-from timeline import (Record, Timeline, TimelineError, TimelineTake,
+from timeline import (TAKE_BYTES, TAKE_RECORDS, Record, Timeline, TimelineError, TimelineTake,
                       advance_timeline, dump_timeline_take, load_timeline_take)
 from workload import Binding, Delivery, Invocation, _validate
 
@@ -234,6 +234,14 @@ def _validate_settled(path: Path, pending: PendingTick, raw: bytes) -> None:
         raise TimelineError("settled tick does not match pending custody")
 
 
+def _sync_directory(path: Path) -> None:
+    directory = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 def _atomic_create(path: Path, raw: bytes) -> None:
     """Publish once; never replace a conflicting or already-sent pending record."""
     path = Path(path)
@@ -245,27 +253,56 @@ def _atomic_create(path: Path, raw: bytes) -> None:
             out.flush()
             os.fsync(out.fileno())
         os.link(name, path)  # EEXIST refuses a second election.
-        directory = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        _sync_directory(path.parent)
     finally:
         os.unlink(name)
+
+
+def _elect(path: Path, pending: PendingTick, raw: bytes) -> None:
+    """Make the saved text at `path` the only one this tick can ever have here.
+
+    The first marker wins. Finding the same one is fine: another process may
+    have recovered this very file. Any other means a different text was elected.
+    """
+    elected = _elected_path(path, pending.source_sha256, pending.run_id, pending.tick)
+    record = _election_record(path, pending, raw)
+    try:
+        _atomic_create(elected, record)
+    except FileExistsError as exc:
+        if elected.read_bytes() != record:
+            raise TimelineError("another text is already elected for this tick") from exc
+        _sync_directory(path.parent)
+
+
+def _require_room(take: TimelineTake, invocation: Invocation, reserve: int) -> None:
+    if type(reserve) is not int or not 1 <= reserve <= TAKE_BYTES:
+        raise TimelineError("invalid reserve")
+    if (len(dump_timeline_take(take)) + reserve > TAKE_BYTES
+        or len(take.listened) + len(invocation.listen) > TAKE_RECORDS
+        or len(take.sung) + len(invocation.sing) > TAKE_RECORDS):
+        raise TimelineError("no room left in the take for another tick")
 
 
 def prepare_tick(
     source: Timeline, take: TimelineTake, invocation: Invocation, path: Path, *,
     receive: Callable[[Binding, int], tuple[Record, ...]], infer: Callable,
+    reserve: int = 64 * 1024,
 ) -> PendingTick:
-    """Elect exactly once and durably save before any caller may send."""
+    """Elect exactly once and durably save before any caller may send.
+
+    `reserve` is how many bytes this tick's records may add to the saved take.
+    Without that much room nothing is received and no model is asked. A tick
+    that stays within it always fits; one that goes over is saved only if it
+    still fits. This does not make a long story fit.
+    """
     _validate(source, take, invocation)
     _require_previous_settled(source, take, invocation, Path(path))
     elected = _elected_path(Path(path), source.sha256, invocation.run_id,
                             invocation.tick)
     if (Path(path).exists() or elected.exists()
         or _settled_path(Path(path)).exists()):
-        raise TimelineError("pending tick already exists; retry it instead")
+        raise TimelineError("pending tick already exists; recover it instead")
+    _require_room(take, invocation, reserve)
     inputs = []
     for binding in invocation.listen:
         received = receive(binding, invocation.tick)
@@ -283,10 +320,33 @@ def prepare_tick(
                           invocation.listen, invocation.sing, take, after, deliveries)
     raw = _encode(pending)
     _decode(source, invocation, raw)
-    # The marker is an independent no-replace election index. A crash between
-    # this write and pending publication blocks recovery rather than re-electing.
-    _atomic_create(elected, _election_record(Path(path), pending, raw))
+    # The text first, then the marker that elects it. Nothing can be sent without
+    # the marker, so after a crash between the two, recover_pending may still
+    # elect the saved text. A marker without its text stays a refusal.
     _atomic_create(Path(path), raw)
+    _elect(Path(path), pending, raw)
+    return pending
+
+
+def recover_pending(source: Timeline, take: TimelineTake, invocation: Invocation,
+                    path: Path) -> PendingTick:
+    """After a restart: go on with the text saved at `path`, whatever step the
+    crash hit. Never receives, infers or sends. Safe to call again.
+
+    Refuses when another text was elected for this tick, when the saved one does
+    not follow from `take`, and when a settled tick has lost its marker.
+    """
+    path = Path(path)
+    raw = path.read_bytes()
+    pending = _decode(source, invocation, raw)
+    if pending.before != take:
+        raise TimelineError("saved tick does not follow this take")
+    _require_previous_settled(source, take, invocation, path)
+    elected = _elected_path(path, source.sha256, invocation.run_id, invocation.tick)
+    if _settled_path(path).exists() and not elected.exists():
+        raise TimelineError("election custody is missing")
+    _sync_directory(path.parent)  # The crash may have come before this.
+    _elect(path, pending, raw)
     return pending
 
 

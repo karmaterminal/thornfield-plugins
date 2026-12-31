@@ -63,6 +63,13 @@ atomically creates a versioned record containing both take states and the exact
 deliveries. It fsyncs the file and parent directory before returning. Only
 then may the caller call `retry_pending` to send those saved deliveries.
 Retry never receives or infers; a failed send leaves the same file and keys.
+After a restart, call `recover_pending` if the pending file exists, and
+`prepare_tick` only if it does not. It finishes an interrupted save with the
+same text and asks no model again.
+`prepare_tick` checks for room before it receives or infers: a saved take holds
+at most 1 MiB, and `reserve` (64 KiB unless given) must still be free. That saves
+a model call whose answer could not be kept. It does **not** make a long story
+fit: one that adds 12,000 characters per tick still ends after about 80 ticks.
 Do not prepare the next tick until this one is settled. The injected
 `settle_pending` path requires one trusted, durable sink receipt per saved
 delivery, each binding its stable key to the SHA-256 of the canonical channel
