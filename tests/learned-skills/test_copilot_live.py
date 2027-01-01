@@ -46,6 +46,7 @@ class LiveCopilot(unittest.TestCase):
         self.old_env = dict(os.environ)
         os.environ["COPILOT_GITHUB_TOKEN"] = self.auth
         os.environ["XDG_STATE_HOME"] = os.path.join(self.root, "state")
+        os.environ["XDG_CACHE_HOME"] = os.path.join(self.root, "cache")  # the shared package cache (#17)
         os.environ.pop("CLAUDE_PROJECT_DIR", None)
         self.addCleanup(self.restore)
         self.addCleanup(self.save_receipt)
@@ -79,7 +80,7 @@ class LiveCopilot(unittest.TestCase):
         initial = self.git(proj, "rev-parse", "HEAD")
         host_home = os.path.join(self.root, "host-home")
         os.makedirs(host_home)
-        env = review.copilot_env(host_home)
+        env = review.copilot_env(host_home, review.shared_cache_dir())
         env.pop(common.GUARD_ENV, None)
         env["XDG_STATE_HOME"] = os.environ["XDG_STATE_HOME"]
         history = (

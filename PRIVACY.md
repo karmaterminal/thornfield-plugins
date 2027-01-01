@@ -85,6 +85,9 @@ with your usual umask; the digest is created with mode `0600`. The state directo
   mode `0700`, and replaced before each Copilot review. Copilot has no equivalent of Claude's
   `--no-session-persistence`; its retained reviewer transcript contains the review prompt and
   any staged material the reviewer read. Claude reviews disable session persistence.
+- Outside the state directory, Copilot reviews share one cache, `~/.cache/learned-skills/` (or
+  `$XDG_CACHE_HOME/learned-skills/`), mode `0700`, where Copilot CLI unpacks its own program files
+  once. On CLI 1.0.105 those files were all it wrote there.
 - With a sink only: `sink-pending/` (items waiting for the sink, at most 200 by default) and
   `sink-clone/` (the plugin's own clone of the sink repository, or the `clone_dir` you set).
 
@@ -146,6 +149,8 @@ the plugin does not override them.
 - Delete the local state: `rm -rf ~/.local/state/learned-skills/` (or the same path under
   `$XDG_STATE_HOME`). This removes the digest, the log, undo copies, pending sink items and the
   sink clone.
+- Delete the Copilot package cache: `rm -rf ~/.cache/learned-skills/` (or the same path under
+  `$XDG_CACHE_HOME`). The next Copilot review unpacks it again.
 - Delete learned skills: remove the `learned-*` directories you don't want from the project's
   skills directory, or use `/learned-skills:learned-undo learned-NAME`.
 - Data already sent to the selected inference provider is governed by your agreement with it.
