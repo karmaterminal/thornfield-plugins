@@ -341,10 +341,11 @@ class Copilot(unittest.TestCase):
                 os.makedirs(os.path.join(rdir, side))
             rdirs.append(rdir)
         results, errors = {}, []
+        cfg = self.cfg()  # read once: self.cfg() rewrites the config file, so two threads calling it race
 
         def review_in(rdir, prompt):
             try:
-                results[prompt] = review.run_copilot(self.cfg(), rdir, prompt)
+                results[prompt] = review.run_copilot(cfg, rdir, prompt)
             except Exception as e:  # noqa: BLE001 - reported below
                 errors.append(e)
 
