@@ -199,6 +199,35 @@ class Box:
             conn.sendall(b"%x\r\n: keep-alive\n\n\r\n" % len(b": keep-alive\n\n"))
             time.sleep(0.1)
 
+    def _fail_body(self, conn, rid, session, how):
+        # The headers, with the session, and then a body that never arrives whole: "cut" closes the connection
+        # halfway through the answer (short of Content-Length, or inside an SSE chunk), "huge" sends more than
+        # the bridge reads, "drip" sends SSE keep-alives and never the answer.
+        if how == "drip":
+            conn.sendall(f"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nMcp-Session-Id: {session}\r\n"
+                         "Transfer-Encoding: chunked\r\n\r\n".encode())
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                conn.sendall(b"%x\r\n: keep-alive\n\n\r\n" % len(b": keep-alive\n\n"))
+                time.sleep(0.1)
+            return None
+        padding = "x" * (9 * 1024 * 1024) if how == "huge" else ""
+        data = json.dumps({"jsonrpc": "2.0", "id": rid, "result": {
+            "capabilities": {"tools": {"listChanged": True}}, "protocolVersion": "2025-03-26",
+            "serverInfo": {"name": "nanokvm-remote-control", "version": "v1.0.0"}, "padding": padding}})
+        if self.json_responses:
+            body = data.encode()
+            head = ["Content-Type: application/json", f"Content-Length: {len(body)}"]
+        else:
+            event = f"event: message\ndata: {data}\n\n".encode()
+            body = (b"%x\r\n" % len(event)) + event + b"\r\n0\r\n\r\n"
+            head = ["Content-Type: text/event-stream", "Transfer-Encoding: chunked"]
+        if how == "cut":
+            body = body[:len(body) // 2]
+        conn.sendall(("\r\n".join(["HTTP/1.1 200 OK", *head, f"Mcp-Session-Id: {session}", "Connection: close"])
+                      + "\r\n\r\n").encode() + body)
+        return None
+
     def _respond(self, conn, req):
         with self.lock:
             self.requests.append(req)
@@ -253,8 +282,12 @@ class Box:
                 self.initializations += 1
             if faults.get("init_envelope") is not None:
                 # The SDK sets the session header before the answer is known. Unlike go-sdk, which closes a
-                # session whose initialize failed, the mock keeps it.
-                return self._deliver(conn, {"id": rid, **faults["init_envelope"]}, [("Mcp-Session-Id", session)])
+                # session whose initialize failed, the mock keeps it. A str is sent as it is.
+                envelope = faults["init_envelope"]
+                return self._deliver(conn, envelope if isinstance(envelope, str) else {"id": rid, **envelope},
+                                     [("Mcp-Session-Id", session)])
+            if faults.get("init_failure"):
+                return self._fail_body(conn, rid, session, faults["init_failure"])
             return self._answer(conn, rid, {"result": {
                 "capabilities": {"tools": {"listChanged": True}}, "protocolVersion": "2025-03-26",
                 "serverInfo": {"name": "nanokvm-remote-control", "version": "v1.0.0"}}}, [("Mcp-Session-Id", session)])
