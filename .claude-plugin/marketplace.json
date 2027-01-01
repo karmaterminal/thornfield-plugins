@@ -87,6 +87,24 @@
         "remote-control",
         "hid"
       ]
+    },
+    {
+      "name": "code27-companion",
+      "source": "./plugins/code27-companion",
+      "description": "Use CODE27 Companion Hubs (\"Codie\") on your local network: speak through the character, ask its AI, keep a noticeboard of notes, reminders and alarms, drive its screen and lights, and follow its events into a file or an OpenClaw hook. Pairs once per computer with the code shown on the device and keeps its own revocable credential; every request is HMAC-signed. Ships no addresses or keys.",
+      "version": "0.1.0",
+      "license": "MIT",
+      "category": "development",
+      "homepage": "https://github.com/karmaterminal/thornfield-plugins/tree/main/plugins/code27-companion",
+      "tags": [
+        "code27",
+        "codie",
+        "companion",
+        "speech",
+        "reminders",
+        "noticeboard",
+        "mcp"
+      ]
     }
   ]
 }
