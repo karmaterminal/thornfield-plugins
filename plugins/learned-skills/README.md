@@ -186,7 +186,7 @@ or a different engine after a refusal or launch failure.
 | Write root | Scoped `Edit` approvals for `work/` and `work-records/` (also govern Write) | Absolute `write(...)` approvals for those two staging dirs only |
 | Independent path guard | Explicit `--settings` PreToolUse command | Private `settings.json` native `preToolUse` executable hook |
 | No MCP | Empty `--mcp-config` with `--strict-mcp-config` | Fresh config home, no project config, `--disable-builtin-mcps` |
-| No user/project settings, hooks or plugins | `--setting-sources ""` | Fresh `HOME`, `COPILOT_HOME` and XDG roots; refuse a reviewer cwd inside a git repo or containing project config |
+| No user/project settings, hooks or plugins | `--setting-sources ""` | Fresh `HOME`, `COPILOT_HOME` and XDG config, state and data roots (the package cache is shared, below); refuse a reviewer cwd inside a git repo or containing project config |
 | Instruction loading | Reviewer cwd is normally outside the project; file-tool guard remains authoritative | `--no-custom-instructions` |
 | No prompts or privilege escalation | `--permission-mode dontAsk` | Noninteractive, `--no-ask-user`, no allow-all flags, inherited approvals removed |
 
@@ -247,6 +247,17 @@ All entry hooks remain opt-in and fail-open to the main session. See the officia
   switch: its own transcript, logs, session store and usage receipt live in a private
   `STATE/copilot-home/`, outside the model's file-tool read root. That home is replaced before
   each Copilot review. Delete it with the rest of the state to remove the retained review.
+- **Copilot package cache.** Copilot CLI unpacks its own program files into its cache (246 files,
+  about 246 MB, on CLI 1.0.105). Every review shares one: `$XDG_CACHE_HOME/learned-skills`, or
+  `~/.cache/learned-skills`. It must be a directory you own with mode `0700`, not a symlink, and
+  apart from the reviewer's directory, its private home and the state folder: not the same as
+  any of them, not inside one and not holding one, also through a symlink, or the review is
+  refused. So `XDG_CACHE_HOME` and `XDG_STATE_HOME` can't be one directory. A launcher that
+  ignores `XDG_CACHE_HOME` and unpacks into the private home anyway has that copy removed when the
+  review ends. To free the space, delete the shared cache once the check in the
+  [privacy policy](../../PRIVACY.md#how-to-delete-it) shows that it and the state folder neither
+  match nor hold one another; if they overlap, or you aren't sure, leave it. The next review
+  unpacks it again.
 - **Main session only.** Subagent transcripts aren't read. Long tool output is cut.
 - **No pruning.** Unused learned skills stay until you undo or delete them.
 - Claude Code or GitHub Copilot CLI, on Linux and macOS (the hooks use `fcntl` and POSIX signals).

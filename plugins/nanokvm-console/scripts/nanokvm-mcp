@@ -16,7 +16,7 @@ const crypto = require('node:crypto');
 const net = require('node:net');
 const readline = require('node:readline');
 
-const VERSION = '0.1.0';
+const VERSION = '0.1.1';
 const DEFAULT_TOOLS = new Set(['screenshot', 'move_mouse', 'click_mouse', 'scroll_mouse', 'press_keys', 'type_text']);
 // The media tools are bridged only for a target that names them. NanoKVM-Go 0.2.6 removed speaker_read.
 const ALL_TOOLS = new Set([...DEFAULT_TOOLS, 'media_session_create', 'media_session_close', 'media_session_status', 'media_session_help']);
@@ -105,9 +105,11 @@ function fingerprint(key) { return crypto.createHash('sha256').update(key).diges
 
 // One HTTP request to the box: POST with a JSON-RPC message, or DELETE to end a session. With openedWith, the key
 // file must still hold the key that session was opened with, so a box never receives a key meant for another.
-function exchange(target, method, payload, session, openedWith) {
+// onSession gets a session id the response headers name, with the key's hash, before any of the body is read.
+function exchange(target, method, payload, session, openedWith, onSession) {
   const key = readKey(target); // every HTTP request re-reads the local key file
-  if (openedWith && fingerprint(key) !== openedWith) throw Error(`the key file for ${target.name} holds another key now`);
+  const keyHash = fingerprint(key);
+  if (openedWith && keyHash !== openedWith) throw Error(`the key file for ${target.name} holds another key now`);
   const sockets = new Set();
   const agent = pinnedAgent(target, sockets);
   let timer;
@@ -117,6 +119,8 @@ function exchange(target, method, payload, session, openedWith) {
     if (body !== undefined) Object.assign(headers, { 'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream', 'Content-Length': Buffer.byteLength(body) });
     if (session) headers['Mcp-Session-Id'] = session;
     const request = https.request({ hostname: target.host, port: target.port, path: target.url.pathname, method, headers, agent }, (response) => {
+      const named = response.headers['mcp-session-id'];
+      if (named && onSession) onSession(named, keyHash);
       const chunks = [];
       let size = 0;
       response.on('data', (chunk) => { size += chunk.length; if (size > MAX_RESPONSE_BYTES) response.destroy(Error(`MCP response too large from ${target.name}: over 8 MiB; ask for a lower quality or a crop`)); else chunks.push(chunk); });
@@ -128,7 +132,7 @@ function exchange(target, method, payload, session, openedWith) {
         if (status === 404) return reject(session ? Object.assign(Error(`session expired for ${target.name}`), { sessionExpired: true }) : Error(`${target.name} has no MCP endpoint at ${target.url.pathname} (HTTP 404)`));
         if (STATUS_ERRORS[status]) return reject(Error(STATUS_ERRORS[status](target.name)));
         if (status < 200 || status >= 300) return reject(Error(`remote HTTP ${status} for ${target.name}`));
-        resolve({ type: response.headers['content-type'] || '', body: Buffer.concat(chunks).toString('utf8'), session: response.headers['mcp-session-id'], keyHash: fingerprint(key) });
+        resolve({ type: response.headers['content-type'] || '', body: Buffer.concat(chunks).toString('utf8'), session: named, keyHash });
       });
     });
     timer = setTimeout(() => {
@@ -188,16 +192,18 @@ async function rpc(target, payload, session) {
 }
 
 // A session named in the reply to initialize is ended at exit unless setup completes, whatever the reply says.
+// It is retired as soon as the headers name it, before the body is read, so a body that fails (cut short, too
+// large, past the deadline) cannot leave it open on the box (thornfield-plugins#31); setup moves it to sessions.
 // (go-sdk closes the session itself when initialize fails; the DELETE then gets a 404, which is ignored.)
 async function initialize(target) {
   const payload = { jsonrpc: '2.0', id: nextRemoteId++, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'nanokvm-console', version: VERSION } } };
-  const reply = await exchange(target, 'POST', payload);
-  const opened = reply.session ? { id: reply.session, target, keyHash: reply.keyHash } : null;
-  try {
-    if (!('result' in decodeResponse(reply, target, payload))) throw Error(`remote initialize failed for ${target.name}`);
-    if (!opened) throw Error(`remote omitted session id for ${target.name}`);
-    await rpc(target, { jsonrpc: '2.0', method: 'notifications/initialized' }, opened.id);
-  } catch (error) { if (opened) retired.push(opened); throw error; }
+  let opened = null;
+  const reply = await exchange(target, 'POST', payload, undefined, undefined, (id, keyHash) => { opened = { id, target, keyHash }; retired.push(opened); });
+  if (!('result' in decodeResponse(reply, target, payload))) throw Error(`remote initialize failed for ${target.name}`);
+  if (!opened) throw Error(`remote omitted session id for ${target.name}`);
+  await rpc(target, { jsonrpc: '2.0', method: 'notifications/initialized' }, opened.id);
+  const at = retired.indexOf(opened);
+  if (at !== -1) retired.splice(at, 1);
   sessions.set(target.name, opened);
   return opened.id;
 }

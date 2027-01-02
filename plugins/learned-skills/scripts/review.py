@@ -759,7 +759,63 @@ def copilot_command(cfg, sdir, prompt):
             f"--allow-tool=write({os.path.join(sdir, 'work-records')})"]
 
 
-def copilot_env(home):
+def shared_cache_dir(*private):
+    """The one cache directory every Copilot review shares: $XDG_CACHE_HOME/learned-skills, or
+    ~/.cache/learned-skills, from the caller's environment. The CLI adds copilot/ and extracts its
+    whole runtime package there on the first --help or --version (246 files, 246 MB on 1.0.105), so
+    a cache in each review's private home kept one copy per review (#17). It holds shipped package
+    files, never settings or credentials, so it is the one root the reviewer does not get a private
+    copy of. Refused before anything is made when it is, holds or sits inside the state folder
+    (common.state_root(): every project's logs, undo copies and items waiting for a sink, which
+    deleting the cache to free space must not take), or one of the `private` directories (the
+    reviewer's read root and its home), also where the two meet only through a symlink. Then it
+    must be owner-only (0700), owned by this user and not a symlink."""
+    base = os.environ.get("XDG_CACHE_HOME", "")
+    if not os.path.isabs(base):  # the XDG spec ignores a relative value
+        base = os.path.join(os.path.expanduser("~"), ".cache")
+    path = os.path.join(base, "learned-skills")
+    forms = (os.path.abspath(path), os.path.realpath(path))
+    state = common.state_root()
+    for root in (os.path.abspath(state), os.path.realpath(state)):
+        if any(os.path.commonpath((root, where)) in (root, where) for where in forms):
+            raise ReviewRefused(f"Copilot cache {path} and the state folder {state} are the same or one "
+                                "holds the other; removing the cache would remove every project's state")
+    for root in map(os.path.realpath, private):
+        for where in forms:
+            if os.path.commonpath((root, where)) == root:
+                raise ReviewRefused(f"Copilot cache {path} is inside {root}, which the review keeps private")
+            if os.path.commonpath((root, where)) == where:
+                raise ReviewRefused(f"Copilot cache {path} holds {root}, which the review keeps private")
+    try:
+        os.makedirs(path, mode=0o700)
+    except FileExistsError:
+        pass
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode):
+        raise ReviewRefused(f"Copilot cache {path} is not a directory (a symlink is refused)")
+    if info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ReviewRefused(f"Copilot cache {path} must be owned by this user with mode 0700")
+    return path
+
+
+def remove_session_caches(home):
+    """A launcher that ignores XDG_CACHE_HOME extracts its package into the review's private home
+    instead: the XDG default ($HOME/.cache) or the old per-review location ($HOME/cache). Remove
+    those, unlinking a symlink rather than following it. Nothing else in the home is touched: the
+    transcript, logs, session store, settings and usage.json are the review's records. A failure is
+    logged, never raised: it must not undo a finished review, and the next review empties the home."""
+    for name in ("cache", ".cache"):
+        path = os.path.join(home, name)
+        try:
+            if os.path.islink(path) or (os.path.lexists(path) and not os.path.isdir(path)):
+                os.unlink(path)
+            elif os.path.isdir(path):
+                shutil.rmtree(path)
+        except OSError as e:
+            log(f"could not remove the Copilot cache in the review's home ({type(e).__name__}: {e.strerror})")
+
+
+def copilot_env(home, cache):
     keep = {
         "PATH", "LANG", "LC_ALL", "SYSTEMROOT",
         "COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "COPILOT_GH_HOST",
@@ -774,7 +830,7 @@ def copilot_env(home):
     env.update({
         "HOME": home, "USERPROFILE": home, "COPILOT_HOME": os.path.join(home, ".copilot"),
         "XDG_CONFIG_HOME": os.path.join(home, "config"), "XDG_STATE_HOME": os.path.join(home, "state"),
-        "XDG_DATA_HOME": os.path.join(home, "data"), "XDG_CACHE_HOME": os.path.join(home, "cache"),
+        "XDG_DATA_HOME": os.path.join(home, "data"), "XDG_CACHE_HOME": cache,
         "TMPDIR": os.path.join(home, "tmp"), "COPILOT_ALLOW_ALL": "false",
         "COPILOT_AUTO_UPDATE": "false", common.GUARD_ENV: "1",
     })
@@ -873,49 +929,54 @@ def run_copilot(cfg, sdir, prompt):
     home = os.path.join(os.path.dirname(sdir), "copilot-home")
     if os.path.islink(home):
         raise ReviewRefused("Copilot runtime home is a symlink")
+    # Not where the reviewer reads, and not in the home, which is emptied before each review.
+    cache = shared_cache_dir(sdir, home)
     if os.path.exists(home):
         shutil.rmtree(home)
     os.makedirs(home, mode=0o700)
-    env = copilot_env(home)
-    cmd += ["--usage-output-file", os.path.join(home, "usage.json")]
-    settings = {
-        "autoUpdate": False, "ide": {"autoConnect": False}, "memory": False,
-        "hooks": {"preToolUse": [{
-            "type": "command", "exec": sys.executable,
-            "args": [os.path.join(HERE, "reviewer_permissions.py"), sdir, "copilot"],
-            "timeoutSec": 10,
-        }]},
-    }
-    with open(os.path.join(env["COPILOT_HOME"], "settings.json"), "w") as fh:
-        json.dump(settings, fh)
-    base = launcher
-    help_result = run_group([*base, "--no-auto-update", "--help"], cwd=sdir, env=env, timeout=30)
-    available = set(re.findall(r"(?<!\S)(--[a-z][a-z0-9-]*)\b", help_result.stdout))
-    cmd = adapt_remote_flags(cmd, available)
-    missing = [flag for flag in COPILOT_FLAGS if flag not in available
-               and not (flag in REMOTE_FLAGS and remote_flags_retired(available))]
-    if help_result.returncode or missing:
-        raise ReviewRefused("Copilot confinement flags unavailable: " + ", ".join(missing))
-    version = run_group([*base, "--no-auto-update", "--version"], cwd=sdir, env=env, timeout=30)
-    match = re.search(r"GitHub Copilot CLI (\d+)\.(\d+)\.(\d+)\b", version.stdout)
-    if version.returncode or not match or tuple(map(int, match.groups())) < (1, 0, 101):
-        raise ReviewRefused("Copilot CLI 1.0.101 or newer is required for the verified hook boundary")
-    if not env.get("COPILOT_PROVIDER_BASE_URL"):
-        # Copilot's own precedence: the first of these that is set is the token it uses.
-        for key in ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"):
-            if env.get(key):
-                copilot_token_kind(env[key])
-                break
-    if not any(env.get(key) for key in ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN",
-                                      "COPILOT_PROVIDER_BASE_URL")):
-        auth = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True,
-                              stdin=subprocess.DEVNULL, timeout=30)
-        if auth.returncode or not auth.stdout.strip():
-            raise ReviewRefused("Copilot reviewer needs a token environment variable or gh auth login")
-        copilot_token_kind(auth.stdout.strip())
-        env["COPILOT_GITHUB_TOKEN"] = auth.stdout.strip()
-    return run_group([*launcher, *cmd[len(launcher):]], cwd=sdir, env=env,
-                     timeout=cfg["timeout_seconds"])
+    try:
+        env = copilot_env(home, cache)
+        cmd += ["--usage-output-file", os.path.join(home, "usage.json")]
+        settings = {
+            "autoUpdate": False, "ide": {"autoConnect": False}, "memory": False,
+            "hooks": {"preToolUse": [{
+                "type": "command", "exec": sys.executable,
+                "args": [os.path.join(HERE, "reviewer_permissions.py"), sdir, "copilot"],
+                "timeoutSec": 10,
+            }]},
+        }
+        with open(os.path.join(env["COPILOT_HOME"], "settings.json"), "w") as fh:
+            json.dump(settings, fh)
+        base = launcher
+        help_result = run_group([*base, "--no-auto-update", "--help"], cwd=sdir, env=env, timeout=30)
+        available = set(re.findall(r"(?<!\S)(--[a-z][a-z0-9-]*)\b", help_result.stdout))
+        cmd = adapt_remote_flags(cmd, available)
+        missing = [flag for flag in COPILOT_FLAGS if flag not in available
+                   and not (flag in REMOTE_FLAGS and remote_flags_retired(available))]
+        if help_result.returncode or missing:
+            raise ReviewRefused("Copilot confinement flags unavailable: " + ", ".join(missing))
+        version = run_group([*base, "--no-auto-update", "--version"], cwd=sdir, env=env, timeout=30)
+        match = re.search(r"GitHub Copilot CLI (\d+)\.(\d+)\.(\d+)\b", version.stdout)
+        if version.returncode or not match or tuple(map(int, match.groups())) < (1, 0, 101):
+            raise ReviewRefused("Copilot CLI 1.0.101 or newer is required for the verified hook boundary")
+        if not env.get("COPILOT_PROVIDER_BASE_URL"):
+            # Copilot's own precedence: the first of these that is set is the token it uses.
+            for key in ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"):
+                if env.get(key):
+                    copilot_token_kind(env[key])
+                    break
+        if not any(env.get(key) for key in ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN",
+                                          "COPILOT_PROVIDER_BASE_URL")):
+            auth = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True,
+                                  stdin=subprocess.DEVNULL, timeout=30)
+            if auth.returncode or not auth.stdout.strip():
+                raise ReviewRefused("Copilot reviewer needs a token environment variable or gh auth login")
+            copilot_token_kind(auth.stdout.strip())
+            env["COPILOT_GITHUB_TOKEN"] = auth.stdout.strip()
+        return run_group([*launcher, *cmd[len(launcher):]], cwd=sdir, env=env,
+                         timeout=cfg["timeout_seconds"])
+    finally:
+        remove_session_caches(home)
 
 
 def build_prompt(cfg, sdir, digest_path, work, records=None, source=None, staged=None):

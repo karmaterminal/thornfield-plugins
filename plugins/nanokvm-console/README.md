@@ -181,7 +181,7 @@ each tool at most once every 20 ms.
   `localhost` and lasts ten years.
 - The box keeps an MCP session until it is deleted or the box restarts. When its client closes the
   server's input, the bridge tries to delete every session it opened, including one whose setup failed
-  or whose entry changed. It skips a session whose key file now holds another key, so a box never
+  (even when the reply that named it broke off) or whose entry changed. It skips a session whose key file now holds another key, so a box never
   receives a key meant for another. A session it can't delete, or one left by a killed bridge, lasts
   until the box restarts.
 - A client's cancellation of a call is not passed on: the call runs until the box answers or the

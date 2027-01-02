@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1 (2027-01-01)
+
+- A session is recorded for deletion as soon as the reply to `initialize` names it in its headers,
+  before the body is read. Until now a body that broke off, ran past 8 MiB or past the deadline left
+  that session open on the box until it restarted; now the bridge deletes it when its client closes,
+  once (#31).
+
 ## 0.1.0 (2026-12-11)
 
 - Added a stdio MCP bridge to NanoKVM-Go's `/api/mcp` for one or many boxes. It forwards screenshot,

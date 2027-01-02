@@ -85,6 +85,10 @@ with your usual umask; the digest is created with mode `0600`. The state directo
   mode `0700`, and replaced before each Copilot review. Copilot has no equivalent of Claude's
   `--no-session-persistence`; its retained reviewer transcript contains the review prompt and
   any staged material the reviewer read. Claude reviews disable session persistence.
+- Outside the state directory, Copilot reviews share one cache, `~/.cache/learned-skills/` (or
+  `$XDG_CACHE_HOME/learned-skills/` when `XDG_CACHE_HOME` is an absolute path), mode `0700`, where
+  Copilot CLI unpacks its own program files once. On CLI 1.0.105 those files were all it wrote
+  there.
 - With a sink only: `sink-pending/` (items waiting for the sink, at most 200 by default) and
   `sink-clone/` (the plugin's own clone of the sink repository, or the `clone_dir` you set).
 
@@ -146,6 +150,24 @@ the plugin does not override them.
 - Delete the local state: `rm -rf ~/.local/state/learned-skills/` (or the same path under
   `$XDG_STATE_HOME`). This removes the digest, the log, undo copies, pending sink items and the
   sink clone.
+- Delete the Copilot package cache only if it and the state folder neither match nor hold one
+  another. Check in one shell:
+
+  ```sh
+  cache="${XDG_CACHE_HOME:-$HOME/.cache}/learned-skills"
+  state="${XDG_STATE_HOME:-$HOME/.local/state}/learned-skills"
+  printf '%s\n' "$cache" "$state"
+  realpath "$cache" "$state"
+  ```
+
+  If either path `printf` prints doesn't begin with `/`, stop and leave the cache alone: the
+  plugin ignores a relative `XDG_CACHE_HOME` and uses `~/.cache`, and resolves a relative
+  `XDG_STATE_HOME` from whatever directory it runs in, so this check can't see the folders the
+  plugin uses. If `realpath` prints the same path twice, or one path begins with the other plus a
+  `/`, leave the cache alone, because deleting it would delete the state too (reviews refuse that
+  layout, so it holds no Copilot package to free). Leave it alone too if you aren't sure.
+  Otherwise, in the same shell, delete exactly the path you checked: `rm -rf "$cache"`. The next
+  Copilot review unpacks it again.
 - Delete learned skills: remove the `learned-*` directories you don't want from the project's
   skills directory, or use `/learned-skills:learned-undo learned-NAME`.
 - Data already sent to the selected inference provider is governed by your agreement with it.

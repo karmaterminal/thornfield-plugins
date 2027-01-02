@@ -416,6 +416,7 @@ class Sessions(Case):
         self.assertEqual(bridge.close(), 0)
         last = box.requests[-1]
         self.assertEqual((last.method, last.session, last.auth), ("DELETE", "session-1", f"Bearer {KEY_A}"))
+        self.assertEqual([m for m in box.methods() if m[0] == "DELETE"], [("DELETE", None)])
         self.assertEqual(box.sessions, set())
         self.assertEqual(idle.requests, [])
 
@@ -480,6 +481,29 @@ class Sessions(Case):
                 self.assertEqual(bridge.close(), 0)
                 self.assertEqual(box.methods(), [("POST", "initialize"), ("DELETE", None)])
                 self.assertEqual(box.requests[-1].session, "session-1")
+                self.assertEqual(box.sessions, set())
+                self.assertEqual(box.executed, [])
+
+    def test_session_of_an_initialize_whose_body_fails_is_deleted_once_on_close(self):
+        # thornfield-plugins#31: the headers name the session and then the body fails. The bridge records the
+        # session before it reads the body, so it ends it at close, with exactly one DELETE, however that fails.
+        for how, json_responses, message in [
+                ("not JSON", True, r"remote initialize for box-a returned malformed JSON$"),
+                ("not JSON", False, r"remote initialize for box-a returned malformed JSON$"),
+                # Node's own error for a reply that ends short of its length or last chunk.
+                ("cut", True, r"aborted"),
+                ("cut", False, r"aborted"),
+                ("huge", True, r"MCP response too large from box-a: over 8 MiB"),
+                ("huge", False, r"MCP response too large from box-a: over 8 MiB"),
+                ("drip", False, r"remote deadline of 1500 ms exceeded for box-a$")]:
+            with self.subTest(how=how, json=json_responses):
+                fault = {"init_envelope": '{"jsonrpc": "2.0", "id": 1, "result": {'} if how == "not JSON" else {"init_failure": how}
+                box = self.box(json_responses=json_responses, **fault)
+                bridge = self.bridge(self.target(box), env={"NANOKVM_TIMEOUT_MS": "1500"})
+                self.assertRegex(bridge.error("screenshot", target="box-a"), message)
+                self.assertEqual(bridge.close(), 0)
+                self.assertEqual(box.methods(), [("POST", "initialize"), ("DELETE", None)])
+                self.assertEqual((box.requests[-1].session, box.requests[-1].auth), ("session-1", f"Bearer {KEY_A}"))
                 self.assertEqual(box.sessions, set())
                 self.assertEqual(box.executed, [])
 

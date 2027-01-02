@@ -5,7 +5,9 @@ import io
 import json
 import os
 import shlex
+import shutil
 import subprocess
+import threading
 import time
 import sys
 import tempfile
@@ -44,7 +46,9 @@ class Copilot(unittest.TestCase):
             os.makedirs(os.path.join(self.rdir, side))
         self.env = mock.patch.dict(os.environ, {
             "XDG_STATE_HOME": os.path.join(self.root, "state"), "COPILOT_GITHUB_TOKEN": "test-only",
+            "XDG_CACHE_HOME": os.path.join(self.root, "cache"),
         })
+        self.cache = os.path.join(self.root, "cache", "learned-skills")
         self.env.start()
         self.addCleanup(self.env.stop)
         self.addCleanup(self.tmp.cleanup)
@@ -53,6 +57,12 @@ class Copilot(unittest.TestCase):
             "import json, os, subprocess, sys\nsys.dont_write_bytecode = True\n"
             f"sys.path.insert(0, {SCRIPTS!r})\n"
             "import review\n"
+            "roots = [os.environ['XDG_CACHE_HOME']]\n"
+            "for root in roots:\n"
+            "    pkg = os.path.join(root, 'copilot', 'pkg', 'linux-x64', '1.0.102')\n"
+            "    os.makedirs(pkg, exist_ok=True)\n"
+            "    for name in ('index.js', 'rg', 'tree-sitter.wasm'):\n"
+            "        with open(os.path.join(pkg, name), 'w') as f: f.write('shipped')\n"
             "if '--help' in sys.argv:\n"
             "    print('\\n'.join(review.COPILOT_FLAGS)); sys.exit(0)\n"
             "if '--version' in sys.argv:\n"
@@ -172,8 +182,9 @@ class Copilot(unittest.TestCase):
         for key in injected.keys() - {"COPILOT_ALLOW_ALL"}:
             self.assertNotIn(key, env)
         self.assertEqual(env["HOME"], os.path.dirname(home))
-        for key in ("COPILOT_HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
+        for key in ("COPILOT_HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"):
             self.assertTrue(env[key].startswith(env["HOME"] + "/"), key)
+        self.assertEqual(env["XDG_CACHE_HOME"], self.cache)  # shipped package files only (#17)
         self.assertEqual(captured["cwd"], self.rdir)
         hook = captured["settings"]["hooks"]["preToolUse"][0]
         self.assertEqual(hook["exec"], sys.executable)
@@ -206,6 +217,16 @@ class Copilot(unittest.TestCase):
                 with self.assertRaisesRegex(review.ReviewRefused, "machine policy"):
                     review.check_copilot_root(self.rdir)
 
+    def bare_env(self):
+        """Only PATH, plus this test's own cache root. With neither XDG_CACHE_HOME nor HOME set, the
+        shared cache falls back to the account's real home, and the fake launcher would unpack its
+        files into the cache every real review uses (#36 review)."""
+        return {"PATH": os.environ["PATH"], "XDG_CACHE_HOME": os.path.join(self.root, "cache")}
+
+    def assert_fixture_unpacked_here(self):
+        """The fake launcher unpacked into this test's cache, so not into the account's real one."""
+        self.assertEqual(os.listdir(os.path.join(self.cache, "copilot", "pkg")), ["linux-x64"])
+
     def test_missing_auth_does_not_fall_back_to_claude(self):
         original = subprocess.run
 
@@ -214,10 +235,11 @@ class Copilot(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 1, "", "")
             return original(argv, **kwargs)
 
-        with mock.patch.dict(os.environ, {"PATH": os.environ["PATH"]}, clear=True):
+        with mock.patch.dict(os.environ, self.bare_env(), clear=True):
             with mock.patch.object(subprocess, "run", side_effect=run):
                 with self.assertRaisesRegex(review.ReviewRefused, "gh auth login"):
                     review.run_copilot(self.cfg(), self.rdir, "fixture")
+        self.assert_fixture_unpacked_here()
 
     def forker(self, name, then):
         """A fake engine that forks a sleeping child (pid to a file), then runs `then`."""
@@ -268,6 +290,7 @@ class Copilot(unittest.TestCase):
         with mock.patch.dict(os.environ, {"COPILOT_GITHUB_TOKEN": "ghp_" + "x" * 36}):
             with self.assertRaisesRegex(review.ReviewRefused, "classic"):
                 review.run_copilot(self.cfg(), self.rdir, "fixture")
+        shutil.rmtree(os.path.join(self.cache, "copilot"))  # so the second half's unpack is seen
         original = subprocess.run
 
         def run(argv, **kwargs):
@@ -275,10 +298,11 @@ class Copilot(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, "ghp_" + "y" * 36 + "\n", "")
             return original(argv, **kwargs)
 
-        with mock.patch.dict(os.environ, {"PATH": os.environ["PATH"]}, clear=True):
+        with mock.patch.dict(os.environ, self.bare_env(), clear=True):
             with mock.patch.object(subprocess, "run", side_effect=run):
                 with self.assertRaisesRegex(review.ReviewRefused, "classic"):
                     review.run_copilot(self.cfg(), self.rdir, "fixture")
+        self.assert_fixture_unpacked_here()
 
     def test_cli_1_0_103_retired_remote_flags_are_adapted(self):
         # 1.0.103: --no-remote removed, --no-remote-export renamed to --sync-session off.
@@ -310,6 +334,174 @@ class Copilot(unittest.TestCase):
         self.assertEqual(result.returncode, 7)
         with self.assertRaises(subprocess.TimeoutExpired):
             review.run_copilot(self.cfg(timeout_seconds=0.1), self.rdir, "timeout")
+
+    def home_of(self, rdir):
+        return os.path.join(os.path.dirname(rdir), "copilot-home")
+
+    def assert_no_cache_in_home(self, rdir):
+        home = self.home_of(rdir)
+        for name in ("cache", ".cache"):
+            self.assertFalse(os.path.lexists(os.path.join(home, name)), name)
+        # The review's records stay.
+        self.assertTrue(os.path.isfile(os.path.join(home, ".copilot", "settings.json")))
+
+    def test_reviews_share_one_package_cache_and_keep_none_in_their_homes(self):
+        # #17: each review used to extract the CLI's whole package (246 MB on 1.0.105) into its own
+        # home. Two reviews at once, one that succeeds and one that exits nonzero, share one tree.
+        rdirs = []
+        for name in ("one", "two"):
+            rdir = os.path.join(self.root, name, "reviewer")
+            for side in ("work", "work-records"):
+                os.makedirs(os.path.join(rdir, side))
+            rdirs.append(rdir)
+        results, errors = {}, []
+        cfg = self.cfg()  # read once: self.cfg() rewrites the config file, so two threads calling it race
+
+        def review_in(rdir, prompt):
+            try:
+                results[prompt] = review.run_copilot(cfg, rdir, prompt)
+            except Exception as e:  # noqa: BLE001 - reported below
+                errors.append(e)
+
+        threads = [threading.Thread(target=review_in, args=pair) for pair in zip(rdirs, ("fixture", "nonzero"))]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+        self.assertEqual(errors, [])
+        self.assertEqual((results["fixture"].returncode, results["nonzero"].returncode), (0, 7))
+        for rdir in rdirs:
+            self.assert_no_cache_in_home(rdir)
+            with open(os.path.join(self.home_of(rdir), ".copilot", "capture.json")) as fh:
+                self.assertEqual(json.load(fh)["env"]["XDG_CACHE_HOME"], self.cache)
+        self.assertEqual(os.listdir(os.path.join(self.cache, "copilot", "pkg")), ["linux-x64"])
+        self.assertEqual(os.stat(self.cache).st_mode & 0o777, 0o700)
+
+    def test_a_launcher_that_ignores_xdg_leaves_no_cache_in_the_home(self):
+        # A launcher that ignores XDG_CACHE_HOME writes into the private home: the XDG default
+        # ($HOME/.cache) and the old per-review place ($HOME/cache). Whatever way the review ends,
+        # those go and the records stay; a symlink there is unlinked, never followed.
+        precious = os.path.join(self.root, "precious")
+        write(os.path.join(precious, "keep.txt"), "not the review's")
+        honoring = "roots = [os.environ['XDG_CACHE_HOME']]\n"
+        ignoring = "roots = [os.path.join(os.environ['HOME'], '.cache'), os.path.join(os.environ['HOME'], 'cache')]\n"
+        script = open(self.fake).read().replace(honoring, ignoring)
+        self.assertNotEqual(script, open(self.fake).read())
+        linked = script.replace(ignoring, (
+            "roots = [os.path.join(os.environ['HOME'], '.cache')]\n"
+            "if not os.path.lexists(os.path.join(os.environ['HOME'], 'cache')):\n"
+            f"    os.symlink({precious!r}, os.path.join(os.environ['HOME'], 'cache'))\n"))
+        self.assertNotEqual(linked, script)
+        refusing = script.replace("print('\\n'.join(review.COPILOT_FLAGS)); sys.exit(0)", "print('--model'); sys.exit(0)")
+        self.assertNotEqual(refusing, script)
+        for case, text, prompt, timeout in (("success", script, "fixture", 60), ("nonzero", script, "nonzero", 60),
+                                            ("timeout", script, "timeout", 0.5),
+                                            ("preflight refusal", refusing, "fixture", 60),
+                                            ("symlinked cache", linked, "fixture", 60)):
+            with self.subTest(case=case):
+                write(self.fake, text)
+                try:
+                    review.run_copilot(self.cfg(timeout_seconds=timeout), self.rdir, prompt)
+                except (subprocess.TimeoutExpired, review.ReviewRefused):
+                    self.assertIn(case, ("timeout", "preflight refusal"))
+                self.assert_no_cache_in_home(self.rdir)
+                self.assertTrue(os.path.isdir(self.cache))
+                with open(os.path.join(precious, "keep.txt")) as fh:
+                    self.assertEqual(fh.read(), "not the review's")
+
+    def test_an_unsafe_or_private_shared_cache_is_refused_before_launch(self):
+        alias = os.path.join(self.root, "alias")
+        os.symlink(self.rdir, alias)
+        outside = os.path.join(self.root, "elsewhere")
+        os.makedirs(outside)
+        os.makedirs(os.path.dirname(self.cache))
+
+        def private_dir(mode):
+            os.mkdir(self.cache)
+            os.chmod(self.cache, mode)
+
+        cases = {
+            "a symlink": (lambda: os.symlink(outside, self.cache), "not a directory"),
+            "a file": (lambda: write(self.cache, "x"), "not a directory"),
+            "group readable": (lambda: private_dir(0o750), "mode 0700"),
+            "another owner": (lambda: private_dir(0o700), "owned by this user"),
+        }
+        cfg = self.cfg()
+        for case, (make, message) in cases.items():
+            with self.subTest(case=case):
+                make()
+                uid = os.getuid() + (1 if case == "another owner" else 0)
+                with mock.patch.object(review, "run_group", side_effect=AssertionError("launched")), \
+                        mock.patch.object(os, "getuid", return_value=uid):
+                    with self.assertRaisesRegex(review.ReviewRefused, message):
+                        review.run_copilot(cfg, self.rdir, "fixture")
+                if os.path.isdir(self.cache) and not os.path.islink(self.cache):
+                    os.rmdir(self.cache)
+                else:
+                    os.unlink(self.cache)
+        # Inside the reviewer's read root (also through a symlinked ancestor) or its home: refused,
+        # and nothing is made there.
+        for base in (self.rdir, alias, os.path.join(self.root, "copilot-home")):
+            with self.subTest(base=base):
+                with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": base}), \
+                        mock.patch.object(review, "run_group", side_effect=AssertionError("launched")):
+                    with self.assertRaisesRegex(review.ReviewRefused, "which the review keeps private"):
+                        review.run_copilot(cfg, self.rdir, "fixture")
+                self.assertFalse(os.path.lexists(os.path.join(base, "learned-skills")))
+
+    def tree(self):
+        """Every path under the test root, symlinks not followed."""
+        return {os.path.relpath(os.path.join(top, name), self.root)
+                for top, dirs, files in os.walk(self.root) for name in dirs + files}
+
+    def test_a_cache_that_meets_the_state_folder_is_refused_before_anything_is_made(self):
+        # 🌫, through 🌿's review of #36: with XDG_STATE_HOME and XDG_CACHE_HOME on one directory the
+        # cache was the folder holding every project's state, and the README says to delete the cache
+        # to free space. Refused with nothing made, whether the two are one directory, meet only
+        # through a symlink, or one holds the other. The real state_dir makes the state first.
+        one = os.path.join(self.root, "one")
+        link = os.path.join(self.root, "link")
+        os.makedirs(one)
+        os.symlink(one, link)
+        cases = {
+            "equal XDG roots": (one, one),
+            "roots that meet only through a symlink": (one, link),
+            "the cache inside the state folder": (one, os.path.join(one, "learned-skills", "cache")),
+            "the state folder inside the cache": (os.path.join(one, "learned-skills", "state"), one),
+        }
+        cfg = self.cfg()
+        for case, (state_home, cache_home) in cases.items():
+            with self.subTest(case=case), \
+                    mock.patch.dict(os.environ, {"XDG_STATE_HOME": state_home, "XDG_CACHE_HOME": cache_home}), \
+                    mock.patch.object(review, "run_group", side_effect=AssertionError("launched")):
+                rdir = os.path.join(common.state_dir(self.proj), "reviewer")
+                for side in ("work", "work-records"):
+                    os.makedirs(os.path.join(rdir, side))
+                before = self.tree()
+                with self.assertRaisesRegex(review.ReviewRefused, "the state folder .* are the same or one holds the other"):
+                    review.run_copilot(cfg, rdir, "fixture")
+                self.assertEqual(self.tree() - before, set())
+            shutil.rmtree(one)
+            os.makedirs(one)
+
+    def test_a_cache_that_holds_the_reviewers_directory_is_refused(self):
+        # Nor may the cache hold the reviewer's read root or its home: removing it would take them.
+        cache_home = os.path.join(self.root, "c")
+        rdir = os.path.join(cache_home, "learned-skills", "reviewer")
+        for side in ("work", "work-records"):
+            os.makedirs(os.path.join(rdir, side))
+        cfg = self.cfg()
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache_home}), \
+                mock.patch.object(review, "run_group", side_effect=AssertionError("launched")):
+            with self.assertRaisesRegex(review.ReviewRefused, "holds .*, which the review keeps private"):
+                review.run_copilot(cfg, rdir, "fixture")
+        self.assertFalse(os.path.lexists(os.path.join(cache_home, "learned-skills", "copilot-home")))
+
+    def test_relative_xdg_cache_home_falls_back_to_the_home_cache(self):
+        user = os.path.join(self.root, "user")
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": "relative/cache", "HOME": user}):
+            self.assertEqual(review.shared_cache_dir(), os.path.join(user, ".cache", "learned-skills"))
+        self.assertFalse(os.path.exists(os.path.join(os.getcwd(), "relative")))
 
     def test_refusal_and_partial_nonzero_keep_offsets_and_apply_nothing(self):
         transcript = os.path.join(self.root, "events.jsonl")

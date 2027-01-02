@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.1 (2027-01-01)
+
+- **One Copilot package cache for every review.** Copilot CLI unpacks its whole runtime package
+  into `XDG_CACHE_HOME` (246 files, about 246 MB, on CLI 1.0.105). Each review pointed that at its
+  own private home, so every review kept a copy nothing removed: 9,841 of them, 2,267 GB, on one
+  23-machine fleet (#17). Reviews now share `$XDG_CACHE_HOME/learned-skills` or
+  `~/.cache/learned-skills`; it must be an owner-only (`0700`) directory you own, not a symlink, and
+  apart from the reviewer's directory, its home and the state folder (not the same, not inside one,
+  not holding one, also through a symlink), or the review is refused. With `XDG_CACHE_HOME` and
+  `XDG_STATE_HOME` on one directory, deleting the cache to free space would have deleted every
+  project's logs, undo copies and waiting sink items. A launcher that ignores
+  `XDG_CACHE_HOME` has its copy in the private home removed when the review ends, however it ends,
+  with a symlink there unlinked and never followed. The `HOME`, `COPILOT_HOME` and XDG config,
+  state and data isolation, settings, hook, tool allowlist and process-group teardown are unchanged.
+
 ## 0.5.0 (2026-10-22)
 
 - **Claude Code or GitHub Copilot CLI.** `engine` accepts `claude`, `copilot` or `auto`
