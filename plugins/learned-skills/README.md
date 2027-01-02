@@ -250,7 +250,9 @@ All entry hooks remain opt-in and fail-open to the main session. See the officia
 - **Copilot package cache.** Copilot CLI unpacks its own program files into its cache (246 files,
   about 246 MB, on CLI 1.0.105). Every review shares one: `$XDG_CACHE_HOME/learned-skills`, or
   `~/.cache/learned-skills`. It must be a directory you own with mode `0700`, not a symlink, and
-  outside the reviewer's directory and its private home, or the review is refused. A launcher that
+  apart from the reviewer's directory, its private home and the state folder: not the same as
+  any of them, not inside one and not holding one, also through a symlink, or the review is
+  refused. So `XDG_CACHE_HOME` and `XDG_STATE_HOME` can't be one directory. A launcher that
   ignores `XDG_CACHE_HOME` and unpacks into the private home anyway has that copy removed when the
   review ends. Delete the shared cache to free the space; the next review unpacks it again.
 - **Main session only.** Subagent transcripts aren't read. Long tool output is cut.

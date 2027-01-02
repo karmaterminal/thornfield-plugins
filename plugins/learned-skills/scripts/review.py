@@ -765,17 +765,27 @@ def shared_cache_dir(*private):
     whole runtime package there on the first --help or --version (246 files, 246 MB on 1.0.105), so
     a cache in each review's private home kept one copy per review (#17). It holds shipped package
     files, never settings or credentials, so it is the one root the reviewer does not get a private
-    copy of. Refused inside any of the `private` directories (the reviewer's read root and its
-    home), also through a symlinked ancestor, before anything is made; then it must be owner-only
-    (0700), owned by this user and not a symlink."""
+    copy of. Refused before anything is made when it is, holds or sits inside the state folder
+    (common.state_root(): every project's logs, undo copies and items waiting for a sink, which
+    deleting the cache to free space must not take), or one of the `private` directories (the
+    reviewer's read root and its home), also where the two meet only through a symlink. Then it
+    must be owner-only (0700), owned by this user and not a symlink."""
     base = os.environ.get("XDG_CACHE_HOME", "")
     if not os.path.isabs(base):  # the XDG spec ignores a relative value
         base = os.path.join(os.path.expanduser("~"), ".cache")
     path = os.path.join(base, "learned-skills")
+    forms = (os.path.abspath(path), os.path.realpath(path))
+    state = common.state_root()
+    for root in (os.path.abspath(state), os.path.realpath(state)):
+        if any(os.path.commonpath((root, where)) in (root, where) for where in forms):
+            raise ReviewRefused(f"Copilot cache {path} and the state folder {state} are the same or one "
+                                "holds the other; removing the cache would remove every project's state")
     for root in map(os.path.realpath, private):
-        if any(os.path.commonpath((root, where)) == root
-               for where in (os.path.abspath(path), os.path.realpath(path))):
-            raise ReviewRefused(f"Copilot cache {path} is inside {root}, which the review keeps private")
+        for where in forms:
+            if os.path.commonpath((root, where)) == root:
+                raise ReviewRefused(f"Copilot cache {path} is inside {root}, which the review keeps private")
+            if os.path.commonpath((root, where)) == where:
+                raise ReviewRefused(f"Copilot cache {path} holds {root}, which the review keeps private")
     try:
         os.makedirs(path, mode=0o700)
     except FileExistsError:

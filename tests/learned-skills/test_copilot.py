@@ -449,6 +449,54 @@ class Copilot(unittest.TestCase):
                         review.run_copilot(cfg, self.rdir, "fixture")
                 self.assertFalse(os.path.lexists(os.path.join(base, "learned-skills")))
 
+    def tree(self):
+        """Every path under the test root, symlinks not followed."""
+        return {os.path.relpath(os.path.join(top, name), self.root)
+                for top, dirs, files in os.walk(self.root) for name in dirs + files}
+
+    def test_a_cache_that_meets_the_state_folder_is_refused_before_anything_is_made(self):
+        # 🌫, through 🌿's review of #36: with XDG_STATE_HOME and XDG_CACHE_HOME on one directory the
+        # cache was the folder holding every project's state, and the README says to delete the cache
+        # to free space. Refused with nothing made, whether the two are one directory, meet only
+        # through a symlink, or one holds the other. The real state_dir makes the state first.
+        one = os.path.join(self.root, "one")
+        link = os.path.join(self.root, "link")
+        os.makedirs(one)
+        os.symlink(one, link)
+        cases = {
+            "equal XDG roots": (one, one),
+            "roots that meet only through a symlink": (one, link),
+            "the cache inside the state folder": (one, os.path.join(one, "learned-skills", "cache")),
+            "the state folder inside the cache": (os.path.join(one, "learned-skills", "state"), one),
+        }
+        cfg = self.cfg()
+        for case, (state_home, cache_home) in cases.items():
+            with self.subTest(case=case), \
+                    mock.patch.dict(os.environ, {"XDG_STATE_HOME": state_home, "XDG_CACHE_HOME": cache_home}), \
+                    mock.patch.object(review, "run_group", side_effect=AssertionError("launched")):
+                rdir = os.path.join(common.state_dir(self.proj), "reviewer")
+                for side in ("work", "work-records"):
+                    os.makedirs(os.path.join(rdir, side))
+                before = self.tree()
+                with self.assertRaisesRegex(review.ReviewRefused, "the state folder .* are the same or one holds the other"):
+                    review.run_copilot(cfg, rdir, "fixture")
+                self.assertEqual(self.tree() - before, set())
+            shutil.rmtree(one)
+            os.makedirs(one)
+
+    def test_a_cache_that_holds_the_reviewers_directory_is_refused(self):
+        # Nor may the cache hold the reviewer's read root or its home: removing it would take them.
+        cache_home = os.path.join(self.root, "c")
+        rdir = os.path.join(cache_home, "learned-skills", "reviewer")
+        for side in ("work", "work-records"):
+            os.makedirs(os.path.join(rdir, side))
+        cfg = self.cfg()
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": cache_home}), \
+                mock.patch.object(review, "run_group", side_effect=AssertionError("launched")):
+            with self.assertRaisesRegex(review.ReviewRefused, "holds .*, which the review keeps private"):
+                review.run_copilot(cfg, rdir, "fixture")
+        self.assertFalse(os.path.lexists(os.path.join(cache_home, "learned-skills", "copilot-home")))
+
     def test_relative_xdg_cache_home_falls_back_to_the_home_cache(self):
         user = os.path.join(self.root, "user")
         with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": "relative/cache", "HOME": user}):

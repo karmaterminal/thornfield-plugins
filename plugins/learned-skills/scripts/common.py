@@ -102,12 +102,18 @@ def transcript_path(hook):
     return None
 
 
+def state_root():
+    """The folder that holds every project's state: $XDG_STATE_HOME/learned-skills, or
+    ~/.local/state/learned-skills. Nothing is made here."""
+    base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    return os.path.join(base, "learned-skills")
+
+
 def state_dir(proj):
     proj = os.path.realpath(proj)
-    base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
     slug = re.sub(r"[^A-Za-z0-9]+", "-", os.path.basename(os.path.abspath(proj))).strip("-")
     digest = hashlib.sha256(os.path.abspath(proj).encode()).hexdigest()[:8]
-    d = os.path.join(base, "learned-skills", f"{slug}-{digest}")
+    d = os.path.join(state_root(), f"{slug}-{digest}")
     os.makedirs(d, mode=0o700, exist_ok=True)
     # Private like the transcripts it digests (Claude Code keeps those 0600 under 0700), also
     # for state dirs made by earlier versions with the umask's 0755.

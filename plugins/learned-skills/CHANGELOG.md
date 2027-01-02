@@ -7,7 +7,10 @@
   own private home, so every review kept a copy nothing removed: 9,841 of them, 2,267 GB, on one
   23-machine fleet (#17). Reviews now share `$XDG_CACHE_HOME/learned-skills` or
   `~/.cache/learned-skills`; it must be an owner-only (`0700`) directory you own, not a symlink, and
-  outside the reviewer's directory and home, or the review is refused. A launcher that ignores
+  apart from the reviewer's directory, its home and the state folder (not the same, not inside one,
+  not holding one, also through a symlink), or the review is refused. With `XDG_CACHE_HOME` and
+  `XDG_STATE_HOME` on one directory, deleting the cache to free space would have deleted every
+  project's logs, undo copies and waiting sink items. A launcher that ignores
   `XDG_CACHE_HOME` has its copy in the private home removed when the review ends, however it ends,
   with a symlink there unlinked and never followed. The `HOME`, `COPILOT_HOME` and XDG config,
   state and data isolation, settings, hook, tool allowlist and process-group teardown are unchanged.
