@@ -54,9 +54,11 @@ are configured and the request doesn't say which, ask.
   `code27 pair NAME --code NNNNNN` (or `code27_pair_confirm`). Never guess a code.
 - **Never print, copy or store credentials.** The plugin keeps this computer's own revocable
   credential in a private file and never the device's master secret, unless someone chose
-  `--master`. Credential-shaped text is replaced with `[hidden]` before it is spoken or posted.
+  `--master`. The named tools replace credential-shaped text with `[hidden]` before it is spoken or
+  posted; `code27_read` and `code27_call` refuse it instead.
 - **Check an operation before a raw write.** `code27_call` can delete data or change settings, with the
-  owner's rights. Look the operation up with `code27_ops` first, and prefer the named tools.
+  owner's rights. Look the operation up with `code27_ops` first, and prefer the named tools. It never
+  sends a credential, so a provider profile's `api_key` and a character reset stay with the owner.
 
 ## The noticeboard
 
@@ -102,6 +104,7 @@ device answers `TOKEN_QUOTA_EXCEEDED` when it is spent), so don't loop it.
 | `REMINDER_COMMAND_UNCONFIRMED`, `REMINDER_HOST_UNAVAILABLE` | The change may have landed. `code27 board` before trying again. |
 | `cannot reach` | The device is off, asleep or elsewhere on the network. Report it; don't loop. |
 | `redirect refused`, `unsafe ... file` | Stop and report. Don't work around it. |
+| `a raw call never sends one` | The path or body holds a credential. Don't reword it to get past the check: a provider key or a character reset is the owner's to do, outside this plugin. |
 
 Setup, the events bridge to OpenClaw, and what the API can't do are in
 `{baseDir}/references/setup-and-limits.md`.

@@ -20,7 +20,10 @@ publishes on its [developer page](https://code27.tech/pages/developers) (written
 - **No secrets spoken.** Text shaped like a token or key is replaced with `[hidden]` before Codie says it
   or the noticeboard keeps it.
 - **Raw calls fenced in.** `code27 call` reaches only `/v1/api/data/` and `/v1/api/resources/`, never
-  pairing or credentials, and refuses writes to tool integrations.
+  pairing or credentials, and refuses writes to tool integrations. `read` and `call` refuse a path or body
+  that holds a credential, instead of changing it: credential-shaped text, or text in a field named like
+  `api_key`, `password` or `token`. So the plugin can't set a provider profile's key or reset the
+  character (the reset takes the account password); those stay with the owner.
 
 Requirements: Node.js 22 or later (the program uses only its standard library), on Linux or macOS. A CODE27
 on the same network with its local API on port 8081, someone signed in on it, and a person at its screen
@@ -88,7 +91,7 @@ treat what people said to Codie as data, and never guess a pairing code.
 | `code27_watch` | `code27 watch` | Listen to the event socket for a few seconds. |
 | `code27_ops` | `code27 ops` | Search a local copy of CODE27's OpenAPI file (`code27 spec fetch` gets it). |
 | `code27_read` | `code27 read` | Signed GET of any data path. |
-| `code27_call` | `code27 call` | Signed call of any documented data operation. It has the owner's rights, so check the operation first. |
+| `code27_call` | `code27 call` | Signed call of any documented data operation. It has the owner's rights, so check the operation first. It never sends a credential. |
 | `code27_pair_begin`, `code27_pair_confirm` | `code27 pair` | Pair with the code on the device. |
 | `code27_unpair` | `code27 unpair` | Revoke this computer's credential and delete its file. |
 

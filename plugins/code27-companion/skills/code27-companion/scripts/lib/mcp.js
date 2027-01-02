@@ -167,14 +167,14 @@ const TOOLS = [
   },
   {
     name: 'code27_read',
-    description: 'Signed GET of any /v1/api/data/ or /v1/api/resources/ path on a CODE27 (a relative path like /data/user/system is fine). Find paths with code27_ops.',
+    description: 'Signed GET of any /v1/api/data/ or /v1/api/resources/ path on a CODE27 (a relative path like /data/user/system is fine). Find paths with code27_ops. A path holding credential-shaped text is refused.',
     inputSchema: { type: 'object', properties: { device, path: { type: 'string' } }, required: ['path'], additionalProperties: false },
     annotations: readOnly,
     run: (a) => actions.read({ device: a.device, path: a.path }),
   },
   {
     name: 'code27_call',
-    description: 'Signed call of any documented CODE27 operation under /v1/api/data/ (GET, POST, PUT, PATCH, DELETE with a JSON body). Writes can delete data or change settings, and the device gives paired apps owner rights: check the operation with code27_ops first. Pairing, credentials and tool-integration writes are refused here.',
+    description: 'Signed call of any documented CODE27 operation under /v1/api/data/ (GET, POST, PUT, PATCH, DELETE with a JSON body). Writes can delete data or change settings, and the device gives paired apps owner rights: check the operation with code27_ops first. Pairing, credentials and tool-integration writes are refused here, and so is a path or body holding a credential (credential-shaped text, or text in a field named like api_key, password or token): provider keys and character resets stay with the owner.',
     inputSchema: {
       type: 'object',
       properties: { device, method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] }, path: { type: 'string' }, body: { type: ['object', 'array'] } },

@@ -68,6 +68,8 @@ class Device:
         self.ws_events = []  # (kind, data) sent after each subscription
         self.ws_subscriptions = []
         self.ws_close_after_events = False
+        self.ws_topic_errors = []  # topics answered with topic_error SERVICE_NOT_READY after every subscribe
+        self.ws_ignore_close = False  # never answer a client's close frame, and keep the connection open
         self.ws_connections = 0
         self.lock = threading.Lock()
 
@@ -614,6 +616,8 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 opcode, payload = frame
                 if opcode == 8:
+                    if d.ws_ignore_close:
+                        continue
                     try:
                         conn.sendall(ws_frame(payload[:2], opcode=8))
                     except OSError:
@@ -637,6 +641,10 @@ class Handler(BaseHTTPRequestHandler):
                 for kind, data in list(d.ws_events):
                     if kind in names:
                         send({"type": kind, "data": data})
+                # The device answers each topic that isn't ready yet with its own topic_error; resubscribing retries.
+                for name in names:
+                    if name in d.ws_topic_errors:
+                        send({"type": "topic_error", "data": {"event": name, "code": "SERVICE_NOT_READY"}})
                 if d.ws_close_after_events:
                     conn.sendall(ws_frame(struct.pack("!H", 1001), opcode=8))
                     return

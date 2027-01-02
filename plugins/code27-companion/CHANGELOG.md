@@ -17,4 +17,4 @@ is the first run.
 - An events bridge to standard output, a JSON-lines file or an OpenClaw Gateway's hooks. Wake notices
   carry no device text; agent hooks carry it, marked by OpenClaw as external content.
 - Raw signed reads and calls under `/v1/api/data/` and `/v1/api/resources/`, and a search of the OpenAPI
-  file.
+  file. A raw path or body that holds a credential is refused, not changed.

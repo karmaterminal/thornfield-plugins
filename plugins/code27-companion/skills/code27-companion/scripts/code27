@@ -14,6 +14,7 @@ const spec = lib('spec.js');
 const board = lib('board.js');
 
 const VERSION = '0.1.0';
+const EXIT_GRACE_MS = 2000;
 const { Code27Error } = dev;
 
 const USAGE = `code27 ${VERSION}: CODE27 devices on your network
@@ -261,12 +262,17 @@ async function main() {
   if (command === 'mcp') { lib('mcp.js').serve(VERSION); return; }
   try {
     const result = await run(command, argv);
-    process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+    // Wait until the answer is handed to the pipe, so the exit below never cuts it short.
+    await new Promise((resolve) => process.stdout.write(JSON.stringify(result, null, 2) + '\n', resolve));
   } catch (error) {
     if (error instanceof UsageError) { process.stderr.write(`code27: ${error.message}\n`); process.exitCode = 2; return; }
     if (error instanceof Code27Error) { process.stderr.write(`code27: ${error.message}\n`); process.exitCode = 1; return; }
     process.stderr.write(`code27: ${error.stack || error}\n`);
     process.exitCode = 1;
+  } finally {
+    // The work is done. A socket whose close the device never answers would keep the process alive: give
+    // open handles a moment to finish, then exit anyway. The timer itself keeps nothing alive.
+    setTimeout(() => process.exit(), EXIT_GRACE_MS).unref();
   }
 }
 

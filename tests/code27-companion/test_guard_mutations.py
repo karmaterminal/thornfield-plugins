@@ -18,7 +18,8 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 SCRIPTS = os.path.join(ROOT, "plugins", "code27-companion", "skills", "code27-companion", "scripts")
 HAPPY_PATH = ["Speech.test_queue", "Board.test_post_note_reminders_and_alarm_then_list"]
 
-# (guard, file under scripts/lib, tests that must fail without it, [(text in that file, what replaces it)])
+# (guard, file under scripts/lib or the code27 program itself, tests that must fail without it,
+#  [(text in that file, what replaces it)])
 CONTROLS = [
     ("redirect refusal", "device.js", ["Signing.test_redirect_refused"],
      [("if (status >= 300 && status < 400) {", "if (false) {")]),
@@ -40,6 +41,12 @@ CONTROLS = [
      [("if (!decoded.startsWith(`${API}/data/`) && !decoded.startsWith(`${API}/resources/`))", "if (false)")]),
     ("tool-integration writes refused", "actions.js", ["Control.test_read_and_call_guards"],
      [("if (verb !== 'GET' && decoded.startsWith(", "if (false && decoded.startsWith(")]),
+    ("a raw body with credential-shaped text refused", "actions.js", ["Control.test_call_refuses_credential_shaped_text"],
+     [("if (body !== undefined && secretIn(body)) throw", "if (false) throw")]),
+    ("a raw path with credential-shaped text refused", "actions.js", ["Control.test_call_refuses_credential_shaped_text"],
+     [("if ([full, whole].some(looksSecret)) throw", "if (false) throw")]),
+    ("text in a credential-named field refused", "actions.js", ["Control.test_call_refuses_credential_shaped_text"],
+     [("(typeof v === 'string' && v !== '' && CREDENTIAL_FIELD.test(k))", "false")]),
     ("hook token file must be private", "events.js", ["Events.test_bridge_agent_hook_and_bad_token_file"],
      [("(stat.mode & 0o077) !== 0) throw new Code27Error(`unsafe hook token file", "false) throw new Code27Error(`unsafe hook token file")]),
     ("a chat turn reaches a hook only once it ends", "events.js", ["Events.test_bridge_openclaw_hook"],
@@ -48,6 +55,12 @@ CONTROLS = [
      [("const text = kind === 'wake' ? wakeNotice(deviceName, event) : describeEvent(deviceName, event);", "const text = describeEvent(deviceName, event);")]),
     ("a refused hook token stops the bridge", "events.js", ["Events.test_bridge_stops_on_refused_hook_token"],
      [("if (reply.status === 401) throw", "if (false) throw")]),
+    ("one re-subscribe timer at a time", "events.js", ["Events.test_topic_errors_do_not_multiply_subscribes"],
+     [("      if (nextTimer && nextDue <= due) return;\n", ""),
+      ("      if (nextTimer) { clearTimeout(nextTimer); timers.delete(nextTimer); }\n", "")]),
+    ("the program exits soon after its work", "code27",
+     ["Events.test_watch_exits_when_the_device_ignores_the_close", "Events.test_bridge_stops_when_the_device_ignores_the_close"],
+     [("    setTimeout(() => process.exit(), EXIT_GRACE_MS).unref();\n", "")]),
     ("OpenAPI link is https or the page's own origin", "spec.js", ["Spec.test_fetch_refuses_plain_http_elsewhere"],
      [("if (url.protocol !== 'https:' && url.origin !== page.origin) throw", "if (false) throw")]),
     ("board edits send back only writable fields", "board.js", ["Board.test_edit_writes_back_the_whole_record"],
@@ -72,7 +85,7 @@ class GuardMutations(unittest.TestCase):
             with self.subTest(guard=guard), tempfile.TemporaryDirectory(prefix="code27-mutations-") as temp:
                 copy = os.path.join(temp, "scripts")
                 shutil.copytree(SCRIPTS, copy)
-                target = os.path.join(copy, "lib", name)
+                target = os.path.join(copy, name) if name == "code27" else os.path.join(copy, "lib", name)
                 with open(target) as fh:
                     mutant = fh.read()
                 for original, replacement in edits:

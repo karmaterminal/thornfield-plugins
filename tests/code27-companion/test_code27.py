@@ -367,6 +367,27 @@ class Control(Case):
         self.assertEqual(self.ok("display")["brightness"]["level"], 30)
         self.assertIn("brightness", self.fails("display", "--brightness", "101"))
 
+    def test_call_refuses_credential_shaped_text(self):
+        refused = "a raw call never sends one"
+        before = len(self.device.requests)
+        said = json.dumps({"text": f"key {FAKE_GH_TOKEN}"})
+        self.assertIn(refused, self.fails("call", "POST", "/data/user/agent/results", said))
+        nested = json.dumps({"prompt": [{"note": f"aws {FAKE_AWS_KEY}"}]})
+        self.assertIn(refused, self.fails("call", "PUT", "/data/user/system", nested))
+        self.assertIn(refused, self.fails("read", f"/data/user/system?token={FAKE_GH_TOKEN}"))
+        # Text in a field named like a credential is refused whatever it looks like: the OpenAPI file's
+        # provider profiles (api_key) and character reset (password, then reauth_token).
+        profile = json.dumps({"provider_id": "custom_openai_compatible", "api_key": "plain-words-here"})
+        self.assertIn("Provider keys", self.fails("call", "POST", "/data/user/ai/provider-profiles", profile))
+        self.assertIn(refused, self.fails("call", "POST", "/data/user/character/reset/authorize", json.dumps({"password": "hunter"})))
+        self.assertEqual(len(self.device.requests), before)
+        # A number in such a field, and an emptied one, are not credentials.
+        route = json.dumps({"options": {"max_output_tokens": 128000}, "api_key": ""})
+        self.run_cli("call", "PUT", "/data/user/ai/capability-routes/chat", route)
+        self.assertEqual(len(self.device.requests), before + 1, "a body with no credential should reach the device")
+        # The named command hides the same text instead of refusing it.
+        self.assertTrue(self.ok("say", f"key {FAKE_GH_TOKEN}")["redacted"])
+
     def test_read_and_call_guards(self):
         self.assertEqual(self.ok("read", "/data/user/system")["data"]["build_type"], "release")
         self.assertEqual(self.ok("call", "POST", "/data/user/agent/results", '{"text":"hi"}')["status"], 202)
@@ -507,6 +528,24 @@ class Events(Case):
     def test_watch_unknown_kind(self):
         self.assertIn("unknown event", self.fails("watch", "--events", "presence"))
 
+    def test_topic_errors_do_not_multiply_subscribes(self):
+        # Every subscribe brings back one topic_error per topic that isn't ready. When each error started its
+        # own timer, the subscribes went 1, 3, 9, 27 at 0, 5, 10 and 15 s with three such topics.
+        self.device.ws_events = []
+        self.device.ws_topic_errors = ["music_page", "music_source", "music_storage"]
+        result = self.ok("watch", "--events", "music_page,music_source,music_storage", "--seconds", "11")
+        self.assertTrue(result["subscribed"])
+        count = len(self.device.ws_subscriptions)
+        self.assertGreaterEqual(count, 2, "a topic that isn't ready should be asked for again")
+        self.assertLessEqual(count, 4, f"{count} subscribes in 11 s")
+
+    def test_watch_exits_when_the_device_ignores_the_close(self):
+        self.device.ws_ignore_close = True
+        started = time.monotonic()
+        result = self.ok("watch", "--events", "chat_turn", "--seconds", "2", timeout=20)
+        self.assertLess(time.monotonic() - started, 8)
+        self.assertTrue(result["subscribed"])
+
     def test_watch_refused_signature(self):
         cred = self.cred()
         cred["secret"] = "wrong"
@@ -538,6 +577,14 @@ class Events(Case):
         lines = [json.loads(line) for line in open(log)]
         self.assertTrue(all(line["device"] == "lounge" and line["kind"] == "chat_turn" for line in lines))
         self.assertEqual(stat.S_IMODE(os.stat(log).st_mode), 0o600)
+
+    def test_bridge_stops_when_the_device_ignores_the_close(self):
+        self.device.ws_ignore_close = True
+        proc = self.start_bridge("--events", "chat_turn", "--jsonl", os.path.join(self.tmp, "events.jsonl"))
+        self.assertTrue(wait_for(lambda: len(self.device.ws_subscriptions) >= 1, 10), "the bridge did not subscribe")
+        started = time.monotonic()
+        self.stop_bridge(proc)
+        self.assertLess(time.monotonic() - started, 8)
 
     def test_bridge_openclaw_hook(self):
         hook = HookServer().start()

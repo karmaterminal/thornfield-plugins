@@ -282,7 +282,29 @@ function apiPath(p) {
   try { decoded = decodeURIComponent(bare); } catch { throw new Code27Error('the path has a malformed % escape'); }
   if ([bare, decoded].some((x) => x.split('/').some((seg) => seg === '..' || seg === '.'))) throw new Code27Error('the path has a . or .. segment');
   if (!decoded.startsWith(`${API}/data/`) && !decoded.startsWith(`${API}/resources/`)) throw new Code27Error('raw calls reach only /v1/api/data/ and /v1/api/resources/; pairing has its own commands');
+  let whole = full;
+  try { whole = decodeURIComponent(full); } catch { /* the query's escapes are the device's business */ }
+  if ([full, whole].some(looksSecret)) throw new Code27Error('the path holds text shaped like a credential, and a raw call never sends one');
   return { full, decoded };
+}
+
+// Whether text holds something redact() would hide: the same rule the named commands use.
+function looksSecret(text) { return redact(text) !== text; }
+
+// Field names whose text is a credential: the names in redact()'s name=value rule.
+const CREDENTIAL_FIELD = /api[_-]?key|token|secret|password|passwd/i;
+
+// Whether a JSON value holds a credential: credential-shaped text in any string, keys included, or text in
+// a field named like one (the OpenAPI file has three: a provider profile's api_key, and the password and
+// reauth_token of a character reset). A raw body is sent as written, so it is refused rather than quietly
+// changed: the device could speak it aloud or keep it in chat history.
+function secretIn(value) {
+  if (typeof value === 'string') return looksSecret(value);
+  if (Array.isArray(value)) return value.some(secretIn);
+  if (value && typeof value === 'object') {
+    return Object.entries(value).some(([k, v]) => looksSecret(k) || (typeof v === 'string' && v !== '' && CREDENTIAL_FIELD.test(k)) || secretIn(v));
+  }
+  return false;
 }
 
 async function read({ device: name, path: p } = {}) {
@@ -299,6 +321,7 @@ async function rawCall({ device: name, method, path: p, body } = {}) {
   if (verb !== 'GET' && decoded.startsWith(`${API}/data/user/tool-integrations`)) throw new Code27Error('tool integrations belong to the program that runs their executor; change them there, not with a raw call');
   if (body !== undefined && (body === null || typeof body !== 'object')) throw new Code27Error('body must be a JSON object or array');
   if (body !== undefined && verb === 'GET') throw new Code27Error('a GET takes no body');
+  if (body !== undefined && secretIn(body)) throw new Code27Error('the body holds a credential (text shaped like one, or text in a field such as api_key, password or token), and a raw call never sends one. Provider keys and character resets stay with the owner, outside this plugin');
   const { device, call } = client(name);
   const reply = await call(verb, full, body);
   return { device: device.name, method: verb, path: full, status: reply.status, data: reply.data, ...(reply.body && !('data' in reply.body) ? { body: reply.body } : {}) };

@@ -85,6 +85,8 @@ sent once, when it ends; repeats are dropped; at most `--max-per-minute` (defaul
   are all there is; `code27 board` shows `last_fired`.
 - **OpenClaw as Codie's brain.** The API can point Codie's AI at an OpenAI-compatible endpoint. The plugin
   doesn't set that up: it would put an owner-level Gateway token on the device. That is the owner's call.
+  `code27 call` can't do it either: it refuses a provider profile's `api_key`, like any credential in a
+  raw body, and for the same reason refuses a character reset, which takes the account password.
 - **Tool integrations** (Codie calling a seat during a conversation). Not built yet; raw writes there are
   refused, because they belong to the program that runs the tools.
 

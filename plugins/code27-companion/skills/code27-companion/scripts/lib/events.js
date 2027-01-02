@@ -17,6 +17,7 @@ const EVENT_KINDS = ['bluetooth_state', 'character_model', 'chat_history', 'chat
 const READY_MS = 15000;
 const RESULT_MS = 30000;
 const RESUBSCRIBE_MS = 5 * 60 * 1000; // also tells a dead connection from a quiet one
+const TOPIC_RETRY_MS = 5000; // a topic that isn't ready yet is asked for again after this
 const MAX_EVENT_TEXT = 8192;
 
 function checkKinds(kinds) {
@@ -39,6 +40,9 @@ function connect(cfg, device, kinds, { onEvent, onStatus = () => {}, stop } = {}
     let ended = false;
     let counter = 0;
     let pending = null; // request_id of the subscribe awaiting its result
+    let answerTimer = null; // the one deadline for that result
+    let nextTimer = null; // the one subscribe scheduled for later
+    let nextDue = 0;
     const timers = new Set();
     const later = (ms, fn) => { const t = setTimeout(() => { timers.delete(t); fn(); }, ms); timers.add(t); return t; };
     const end = (reason) => {
@@ -57,7 +61,19 @@ function connect(cfg, device, kinds, { onEvent, onStatus = () => {}, stop } = {}
       pending = `sub-${counter}`;
       ws.send(JSON.stringify({ type: 'subscribe', request_id: pending, data: { events: kinds } }));
       const waitingFor = pending;
-      later(RESULT_MS, () => { if (pending === waitingFor) end('no answer to subscribe within 30 s'); });
+      if (answerTimer) { clearTimeout(answerTimer); timers.delete(answerTimer); }
+      answerTimer = later(RESULT_MS, () => { if (pending === waitingFor) end('no answer to subscribe within 30 s'); });
+    };
+    // Subscribe again after ms. Only one such subscribe is ever scheduled: a new reason keeps the one due
+    // sooner, or brings it forward, and never adds a second. Every subscribe can bring back one topic_error
+    // per topic that isn't ready, so a timer per reason would multiply the subscribes.
+    const subscribeLater = (ms) => {
+      if (ended) return;
+      const due = Date.now() + ms;
+      if (nextTimer && nextDue <= due) return;
+      if (nextTimer) { clearTimeout(nextTimer); timers.delete(nextTimer); }
+      nextDue = due;
+      nextTimer = later(ms, () => { nextTimer = null; subscribe(); });
     };
     try { ws = new WebSocket(url); } catch (error) { resolve({ reason: `cannot open the socket (${error.message})`, subscribed }); return; }
     ws.binaryType = 'arraybuffer';
@@ -82,10 +98,10 @@ function connect(cfg, device, kinds, { onEvent, onStatus = () => {}, stop } = {}
         if (failed) { end(`the device refused the subscription (${message.code || message.error?.code || message.message || 'no code'})`); return; }
         if (!subscribed) onStatus(`subscribed to ${kinds.join(', ')}`);
         subscribed = true;
-        later(RESUBSCRIBE_MS, subscribe);
+        subscribeLater(RESUBSCRIBE_MS);
       } else if (type === 'topic_error') {
-        onStatus(`topic not ready: ${JSON.stringify(message.data ?? message).slice(0, 300)}; asking again in 5 s`);
-        later(5000, subscribe);
+        onStatus(`topic not ready: ${JSON.stringify(message.data ?? message).slice(0, 300)}; asking again in ${TOPIC_RETRY_MS / 1000} s`);
+        subscribeLater(TOPIC_RETRY_MS);
       } else if (typeof type === 'string' && kinds.includes(type)) {
         onEvent({ kind: type, data: message.data !== undefined ? message.data : message, at: new Date().toISOString() });
       } else if (type === 'error') {
