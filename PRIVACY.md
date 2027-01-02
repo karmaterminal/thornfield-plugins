@@ -149,8 +149,14 @@ the plugin does not override them.
 - Delete the local state: `rm -rf ~/.local/state/learned-skills/` (or the same path under
   `$XDG_STATE_HOME`). This removes the digest, the log, undo copies, pending sink items and the
   sink clone.
-- Delete the Copilot package cache: `rm -rf ~/.cache/learned-skills/` (or the same path under
-  `$XDG_CACHE_HOME`). The next Copilot review unpacks it again.
+- Delete the Copilot package cache only if it and the state folder neither match nor hold one
+  another. Check with
+  `realpath "${XDG_CACHE_HOME:-$HOME/.cache}/learned-skills" "${XDG_STATE_HOME:-$HOME/.local/state}/learned-skills"`:
+  if the two paths are the same, or one begins with the other plus a `/`, leave the cache alone,
+  because deleting it would delete the state too (reviews refuse that layout, so it holds no
+  Copilot package to free). Leave it alone too if you aren't sure. Otherwise run
+  `rm -rf ~/.cache/learned-skills` (or the same path under `$XDG_CACHE_HOME`); the next Copilot
+  review unpacks it again.
 - Delete learned skills: remove the `learned-*` directories you don't want from the project's
   skills directory, or use `/learned-skills:learned-undo learned-NAME`.
 - Data already sent to the selected inference provider is governed by your agreement with it.

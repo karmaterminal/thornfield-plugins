@@ -254,7 +254,10 @@ All entry hooks remain opt-in and fail-open to the main session. See the officia
   any of them, not inside one and not holding one, also through a symlink, or the review is
   refused. So `XDG_CACHE_HOME` and `XDG_STATE_HOME` can't be one directory. A launcher that
   ignores `XDG_CACHE_HOME` and unpacks into the private home anyway has that copy removed when the
-  review ends. Delete the shared cache to free the space; the next review unpacks it again.
+  review ends. To free the space, delete the shared cache once the check in the
+  [privacy policy](../../PRIVACY.md#how-to-delete-it) shows that it and the state folder neither
+  match nor hold one another; if they overlap, or you aren't sure, leave it. The next review
+  unpacks it again.
 - **Main session only.** Subagent transcripts aren't read. Long tool output is cut.
 - **No pruning.** Unused learned skills stay until you undo or delete them.
 - Claude Code or GitHub Copilot CLI, on Linux and macOS (the hooks use `fcntl` and POSIX signals).
