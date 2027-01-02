@@ -5,6 +5,7 @@ import io
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import threading
 import time
@@ -216,6 +217,16 @@ class Copilot(unittest.TestCase):
                 with self.assertRaisesRegex(review.ReviewRefused, "machine policy"):
                     review.check_copilot_root(self.rdir)
 
+    def bare_env(self):
+        """Only PATH, plus this test's own cache root. With neither XDG_CACHE_HOME nor HOME set, the
+        shared cache falls back to the account's real home, and the fake launcher would unpack its
+        files into the cache every real review uses (#36 review)."""
+        return {"PATH": os.environ["PATH"], "XDG_CACHE_HOME": os.path.join(self.root, "cache")}
+
+    def assert_fixture_unpacked_here(self):
+        """The fake launcher unpacked into this test's cache, so not into the account's real one."""
+        self.assertEqual(os.listdir(os.path.join(self.cache, "copilot", "pkg")), ["linux-x64"])
+
     def test_missing_auth_does_not_fall_back_to_claude(self):
         original = subprocess.run
 
@@ -224,10 +235,11 @@ class Copilot(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 1, "", "")
             return original(argv, **kwargs)
 
-        with mock.patch.dict(os.environ, {"PATH": os.environ["PATH"]}, clear=True):
+        with mock.patch.dict(os.environ, self.bare_env(), clear=True):
             with mock.patch.object(subprocess, "run", side_effect=run):
                 with self.assertRaisesRegex(review.ReviewRefused, "gh auth login"):
                     review.run_copilot(self.cfg(), self.rdir, "fixture")
+        self.assert_fixture_unpacked_here()
 
     def forker(self, name, then):
         """A fake engine that forks a sleeping child (pid to a file), then runs `then`."""
@@ -278,6 +290,7 @@ class Copilot(unittest.TestCase):
         with mock.patch.dict(os.environ, {"COPILOT_GITHUB_TOKEN": "ghp_" + "x" * 36}):
             with self.assertRaisesRegex(review.ReviewRefused, "classic"):
                 review.run_copilot(self.cfg(), self.rdir, "fixture")
+        shutil.rmtree(os.path.join(self.cache, "copilot"))  # so the second half's unpack is seen
         original = subprocess.run
 
         def run(argv, **kwargs):
@@ -285,10 +298,11 @@ class Copilot(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, "ghp_" + "y" * 36 + "\n", "")
             return original(argv, **kwargs)
 
-        with mock.patch.dict(os.environ, {"PATH": os.environ["PATH"]}, clear=True):
+        with mock.patch.dict(os.environ, self.bare_env(), clear=True):
             with mock.patch.object(subprocess, "run", side_effect=run):
                 with self.assertRaisesRegex(review.ReviewRefused, "classic"):
                     review.run_copilot(self.cfg(), self.rdir, "fixture")
+        self.assert_fixture_unpacked_here()
 
     def test_cli_1_0_103_retired_remote_flags_are_adapted(self):
         # 1.0.103: --no-remote removed, --no-remote-export renamed to --sync-session off.
