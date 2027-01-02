@@ -1,0 +1,22 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "code27-companion",
+  "version": "0.1.0",
+  "description": "Use CODE27 Companion Hubs (\"Codie\") on your local network: speak through the character, ask its AI, keep a noticeboard of notes, reminders and alarms, drive its screen and lights, and follow its events into a file or an OpenClaw hook. Pairs once per computer with the code shown on the device and keeps its own revocable credential; every request is HMAC-signed. One Node 22 CLI and MCP server, standard library only. Ships no addresses or keys.",
+  "author": {
+    "name": "karmaterminal"
+  },
+  "homepage": "https://github.com/karmaterminal/thornfield-plugins/tree/main/plugins/code27-companion",
+  "repository": "https://github.com/karmaterminal/thornfield-plugins",
+  "license": "MIT",
+  "keywords": [
+    "code27",
+    "codie",
+    "companion",
+    "speech",
+    "reminders",
+    "noticeboard",
+    "mcp",
+    "openclaw"
+  ]
+}

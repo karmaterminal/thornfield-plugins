@@ -1,0 +1,12 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "code27-companion": {
+      "type": "stdio",
+      "command": "./skills/code27-companion/scripts/code27",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

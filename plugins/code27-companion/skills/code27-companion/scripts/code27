@@ -1,0 +1,279 @@
+#!/usr/bin/env node
+'use strict';
+
+// code27: talk to CODE27 Companion Hubs ("Codie") on the local network through their signed local API, and
+// serve the same actions as MCP tools (code27 mcp). Node 22 or later, standard library only.
+const path = require('node:path');
+const readline = require('node:readline');
+
+const lib = (name) => require(path.join(__dirname, 'lib', name));
+const dev = lib('device.js');
+const actions = lib('actions.js');
+const events = lib('events.js');
+const spec = lib('spec.js');
+const board = lib('board.js');
+
+const VERSION = '0.1.0';
+const EXIT_GRACE_MS = 2000;
+const { Code27Error } = dev;
+
+const USAGE = `code27 ${VERSION}: CODE27 devices on your network
+
+Devices and pairing
+  code27 devices                          configured devices and pairing state
+  code27 add NAME HOST [--port N]         add or update a device (the first becomes the default)
+  code27 remove NAME | default NAME
+  code27 pair [NAME]                      the device shows a code; type it when asked
+  code27 pair [NAME] --code 123456        confirm a pairing begun without a terminal
+  code27 pair [NAME] --cancel
+  code27 unpair [NAME] [--force]
+  code27 status [NAME]
+
+Acting (-d NAME picks a device; the default device otherwise)
+  code27 say [-d NAME] [--now [--wait] [--wait-seconds N]] TEXT...
+  code27 say [-d NAME] --cancel UTTERANCE_ID
+  code27 chat [-d NAME] [--silent] [--retention chat|full|none] [--tools none|all] [--interrupt] [--wait-seconds N] TEXT...
+  code27 animate [-d NAME] [ANIMATION] [--filter WORD]
+  code27 lights [-d NAME] [status|list|apply PROJECT|on|off] [--which normal|music|both]
+  code27 display [-d NAME] [--screen on|off] [--brightness 0-100] [--page LIVE|MUSIC]
+  code27 read [-d NAME] PATH
+  code27 call [-d NAME] METHOD PATH [JSON]
+
+Noticeboard (notes, reminders and alarms kept on the device)
+  code27 board [-d NAME] [list] [--only notes|reminders|alarms]
+  code27 board note [-d NAME] --title TEXT [--body TEXT]
+  code27 board remind [-d NAME] --title TEXT [--body TEXT] WHEN [--timezone ZONE] [--ringtone default|soft|nature]
+        WHEN: --at "YYYY-MM-DD HH:MM" | --at HH:MM | --in 2h | --every-days N --time HH:MM
+              | --monthly DAY --time HH:MM | --yearly MM-DD --time HH:MM
+  code27 board alarm [-d NAME] --time HH:MM [--days once|daily|weekdays|weekends|mon,wed,fri] [--label TEXT]
+        [--ringtone R] [--snooze-minutes N] [--snooze-count N] [--no-snooze] [--off]
+  code27 board edit [-d NAME] ID [any option above] [--plain] [--on|--off] [--kind note|reminder|alarm]
+  code27 board remove [-d NAME] ID [--kind note|reminder|alarm]
+  code27 board on|off [-d NAME] ID
+
+Events
+  code27 watch [-d NAME] --events chat_turn,music_playback [--seconds N] [--max N]
+  code27 events [-d NAME] --events KINDS [--jsonl FILE]
+                [--openclaw URL --hook-token-file FILE [--hook wake|agent] [--wake-mode now|next-heartbeat]
+                 [--agent-id ID] [--session-key KEY] [--max-per-minute N]]
+
+CODE27's OpenAPI file
+  code27 ops [WORDS...] [--tag TAG]       search it
+  code27 ops --operation ID               one operation in full
+  code27 spec fetch [--from URL]          download it from CODE27's developer page
+  code27 spec import FILE                 use a copy downloaded by hand
+
+  code27 mcp                              run as a stdio MCP server
+
+Files: ~/.config/code27/devices.json (or CODE27_CONFIG), credentials in ~/.config/code27/credentials/
+(or CODE27_CREDENTIALS_DIR), the OpenAPI copy in ~/.config/code27/openapi.json (or CODE27_OPENAPI).
+`;
+
+class UsageError extends Error {}
+
+// Flags: name -> 'bool' | 'string' | 'int'. Returns { args, opts }.
+function parse(argv, flags) {
+  const aliases = { '-d': '--device' };
+  const args = [];
+  const opts = {};
+  for (let i = 0; i < argv.length; i++) {
+    let token = aliases[argv[i]] || argv[i];
+    if (token === '--') { args.push(...argv.slice(i + 1)); break; }
+    if (!token.startsWith('--') || token === '--') { args.push(argv[i]); continue; }
+    let value;
+    const eq = token.indexOf('=');
+    if (eq > 0) { value = token.slice(eq + 1); token = token.slice(0, eq); }
+    const name = token.slice(2);
+    const kind = flags[name];
+    if (!kind) throw new UsageError(`unknown option ${token}`);
+    if (kind === 'bool') {
+      if (value !== undefined) throw new UsageError(`${token} takes no value`);
+      opts[name] = true;
+      continue;
+    }
+    if (value === undefined) {
+      if (i + 1 >= argv.length) throw new UsageError(`${token} needs a value`);
+      value = argv[++i];
+    }
+    if (kind === 'int') {
+      if (!/^-?[0-9]+$/.test(value)) throw new UsageError(`${token} takes a whole number`);
+      value = Number(value);
+    }
+    opts[name] = value;
+  }
+  return { args, opts };
+}
+
+function onOff(value, flag) {
+  if (value === undefined) return undefined;
+  if (value === 'on' || value === 'true') return true;
+  if (value === 'off' || value === 'false') return false;
+  throw new UsageError(`${flag} is on or off`);
+}
+
+function nameArg(args, opts, command) {
+  if (args.length > 1) throw new UsageError(`${command} takes one device name`);
+  if (args.length && opts.device && args[0] !== opts.device) throw new UsageError('give the device once');
+  return args[0] ?? opts.device;
+}
+
+function ask(question) {
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+    rl.question(question, (answer) => { rl.close(); resolve(answer.trim()); });
+  });
+}
+
+async function pair(argv) {
+  const { args, opts } = parse(argv, { device: 'string', code: 'string', master: 'bool', scope: 'string', cancel: 'bool' });
+  const cfg = dev.readConfig();
+  const device = dev.pickDevice(cfg, nameArg(args, opts, 'pair'));
+  if (opts.cancel) return dev.pairCancel(cfg, device);
+  const confirmOptions = { master: opts.master === true, scope: opts.scope };
+  if (opts.code !== undefined) return dev.pairConfirm(cfg, device, opts.code, confirmOptions);
+  const begun = await dev.pairBegin(cfg, device);
+  if (!process.stdin.isTTY) return { ...begun, next: `read the six-digit code on ${device.name}'s screen, then run: code27 pair ${device.name} --code NNNNNN (before ${begun.expires_at})` };
+  process.stderr.write(`${device.name} is showing a six-digit code (valid until ${begun.expires_at}).\n`);
+  const code = await ask('Code: ');
+  return dev.pairConfirm(cfg, device, code, confirmOptions);
+}
+
+async function run(command, argv) {
+  switch (command) {
+    case 'devices': parse(argv, {}); return actions.devices();
+    case 'add': {
+      const { args, opts } = parse(argv, { port: 'int' });
+      if (args.length !== 2) throw new UsageError('usage: code27 add NAME HOST [--port N]');
+      return dev.addDevice(args[0], args[1], opts.port);
+    }
+    case 'remove': { const { args } = parse(argv, {}); if (args.length !== 1) throw new UsageError('usage: code27 remove NAME'); return dev.removeDevice(args[0]); }
+    case 'default': { const { args } = parse(argv, {}); if (args.length !== 1) throw new UsageError('usage: code27 default NAME'); return dev.setDefault(args[0]); }
+    case 'pair': return pair(argv);
+    case 'unpair': {
+      const { args, opts } = parse(argv, { device: 'string', force: 'bool' });
+      const cfg = dev.readConfig();
+      return dev.unpair(cfg, dev.pickDevice(cfg, nameArg(args, opts, 'unpair')), { force: opts.force === true });
+    }
+    case 'status': { const { args, opts } = parse(argv, { device: 'string' }); return actions.status({ device: nameArg(args, opts, 'status') }); }
+    case 'say': {
+      const { args, opts } = parse(argv, { device: 'string', now: 'bool', wait: 'bool', 'wait-seconds': 'int', cancel: 'string' });
+      if (opts.cancel !== undefined) { if (args.length) throw new UsageError('--cancel takes no text'); return actions.say({ device: opts.device, cancel: opts.cancel }); }
+      if (!args.length) throw new UsageError('usage: code27 say [-d NAME] [--now] TEXT...');
+      if ((opts.wait || opts['wait-seconds'] !== undefined) && !opts.now) throw new UsageError('--wait works with --now; queued speech reports no completion');
+      return actions.say({ device: opts.device, text: args.join(' '), mode: opts.now ? 'now' : 'queue', wait: opts.wait === true || opts['wait-seconds'] !== undefined, waitSeconds: opts['wait-seconds'] });
+    }
+    case 'chat': {
+      const { args, opts } = parse(argv, { device: 'string', silent: 'bool', retention: 'string', tools: 'string', interrupt: 'bool', 'wait-seconds': 'int' });
+      if (!args.length) throw new UsageError('usage: code27 chat [-d NAME] TEXT...');
+      return actions.chat({ device: opts.device, text: args.join(' '), speech: opts.silent ? 'none' : 'device', retention: opts.retention, tools: opts.tools, interrupt: opts.interrupt === true, waitSeconds: opts['wait-seconds'] });
+    }
+    case 'animate': {
+      const { args, opts } = parse(argv, { device: 'string', filter: 'string' });
+      return actions.animate({ device: opts.device, animation: args.length ? args.join(' ') : undefined, filter: opts.filter });
+    }
+    case 'lights': {
+      const { args, opts } = parse(argv, { device: 'string', which: 'string' });
+      const [action = 'status', ...rest] = args;
+      if (action !== 'apply' && rest.length) throw new UsageError(`lights ${action} takes no more words`);
+      return actions.lights({ device: opts.device, action, project: rest.length ? rest.join(' ') : undefined, which: opts.which });
+    }
+    case 'display': {
+      const { args, opts } = parse(argv, { device: 'string', screen: 'string', brightness: 'int', page: 'string' });
+      if (args.length) throw new UsageError('display takes only options');
+      return actions.display({ device: opts.device, screen: onOff(opts.screen, '--screen'), brightness: opts.brightness, page: opts.page === undefined ? undefined : String(opts.page).toUpperCase() });
+    }
+    case 'read': {
+      const { args, opts } = parse(argv, { device: 'string' });
+      if (args.length !== 1) throw new UsageError('usage: code27 read [-d NAME] PATH');
+      return actions.read({ device: opts.device, path: args[0] });
+    }
+    case 'call': {
+      const { args, opts } = parse(argv, { device: 'string' });
+      if (args.length < 2 || args.length > 3) throw new UsageError('usage: code27 call [-d NAME] METHOD PATH [JSON]');
+      let body;
+      if (args[2] !== undefined) { try { body = JSON.parse(args[2]); } catch { throw new UsageError('the body is not valid JSON'); } }
+      return actions.rawCall({ device: opts.device, method: args[0], path: args[1], body });
+    }
+    case 'board': {
+      const { args, opts } = parse(argv, {
+        device: 'string', only: 'string', id: 'string', kind: 'string', title: 'string', body: 'string', at: 'string', in: 'string', 'every-days': 'int',
+        monthly: 'int', yearly: 'string', time: 'string', timezone: 'string', ringtone: 'string', days: 'string', label: 'string', tag: 'string',
+        'snooze-minutes': 'int', 'snooze-count': 'int', snooze: 'bool', 'no-snooze': 'bool', on: 'bool', off: 'bool', plain: 'bool',
+      });
+      const [action = 'list', ...rest] = args;
+      if (opts.on && opts.off) throw new UsageError('give --on or --off, not both');
+      if (opts.snooze && opts['no-snooze']) throw new UsageError('give --snooze or --no-snooze, not both');
+      const given = Object.keys(opts).filter((k) => k !== 'device');
+      if (action === 'list') {
+        if (rest.length || given.some((k) => k !== 'only')) throw new UsageError('usage: code27 board [-d NAME] [list] [--only notes|reminders|alarms]');
+        return board.list({ device: opts.device, kind: opts.only ?? 'all' });
+      }
+      if (opts.only !== undefined) throw new UsageError('--only goes with board list');
+      if (['edit', 'remove', 'on', 'off'].includes(action)) {
+        if (rest.length !== 1 || opts.id !== undefined) throw new UsageError(`usage: code27 board ${action} [-d NAME] ID`);
+        opts.id = rest[0];
+      } else if (rest.length) throw new UsageError(`board ${action} takes options only; quote text, as in --title "..."`);
+      if (action === 'on' || action === 'off') {
+        if (given.length) throw new UsageError(`usage: code27 board ${action} [-d NAME] ID`);
+        return board.toggle({ device: opts.device, id: opts.id, enabled: action === 'on' });
+      }
+      if (action === 'remove' && given.some((k) => k !== 'kind')) throw new UsageError('usage: code27 board remove [-d NAME] ID [--kind note|reminder|alarm]');
+      return board.board({
+        action, device: opts.device, id: opts.id, kind: opts.kind, title: opts.title, body: opts.body, at: opts.at, in: opts.in,
+        everyDays: opts['every-days'], monthly: opts.monthly, yearly: opts.yearly, time: opts.time, timezone: opts.timezone, ringtone: opts.ringtone,
+        days: opts.days, label: opts.label, tag: opts.tag, snoozeMinutes: opts['snooze-minutes'], snoozeCount: opts['snooze-count'],
+        snooze: opts['no-snooze'] ? false : opts.snooze ? true : undefined, enabled: opts.off ? false : opts.on ? true : undefined, plain: opts.plain === true ? true : undefined,
+      });
+    }
+    case 'watch': {
+      const { args, opts } = parse(argv, { device: 'string', events: 'string', seconds: 'int', max: 'int' });
+      if (args.length) throw new UsageError('watch takes only options');
+      return events.watch({ device: opts.device, events: opts.events, seconds: opts.seconds ?? 20, max: opts.max ?? 50 });
+    }
+    case 'events': {
+      const { args, opts } = parse(argv, { device: 'string', events: 'string', jsonl: 'string', openclaw: 'string', 'hook-token-file': 'string', hook: 'string', 'wake-mode': 'string', 'agent-id': 'string', 'session-key': 'string', 'max-per-minute': 'int' });
+      if (args.length) throw new UsageError('events takes only options');
+      const stop = new AbortController();
+      for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => stop.abort());
+      return events.bridge({
+        device: opts.device, events: opts.events, jsonl: opts.jsonl, openclaw: opts.openclaw, hookTokenFile: opts['hook-token-file'], hook: opts.hook,
+        wakeMode: opts['wake-mode'], agentId: opts['agent-id'], sessionKey: opts['session-key'], maxPerMinute: opts['max-per-minute'],
+      }, { stop: stop.signal });
+    }
+    case 'ops': {
+      const { args, opts } = parse(argv, { tag: 'string', operation: 'string' });
+      if (opts.operation !== undefined) return spec.describe(opts.operation);
+      return spec.search({ query: args.join(' '), tag: opts.tag });
+    }
+    case 'spec': {
+      const { args, opts } = parse(argv, { from: 'string' });
+      if (args[0] === 'fetch' && args.length === 1) return spec.fetchSpec(opts.from);
+      if (args[0] === 'import' && args.length === 2) return spec.importSpec(args[1]);
+      throw new UsageError('usage: code27 spec fetch [--from URL] | code27 spec import FILE');
+    }
+    default: throw new UsageError(`unknown command ${command}; run code27 help`);
+  }
+}
+
+async function main() {
+  const [command, ...argv] = process.argv.slice(2);
+  if (!command || command === 'help' || command === '--help' || command === '-h') { process.stdout.write(USAGE); return; }
+  if (command === 'version' || command === '--version') { process.stdout.write(`${VERSION}\n`); return; }
+  if (command === 'mcp') { lib('mcp.js').serve(VERSION); return; }
+  try {
+    const result = await run(command, argv);
+    // Wait until the answer is handed to the pipe, so the exit below never cuts it short.
+    await new Promise((resolve) => process.stdout.write(JSON.stringify(result, null, 2) + '\n', resolve));
+  } catch (error) {
+    if (error instanceof UsageError) { process.stderr.write(`code27: ${error.message}\n`); process.exitCode = 2; return; }
+    if (error instanceof Code27Error) { process.stderr.write(`code27: ${error.message}\n`); process.exitCode = 1; return; }
+    process.stderr.write(`code27: ${error.stack || error}\n`);
+    process.exitCode = 1;
+  } finally {
+    // The work is done. A socket whose close the device never answers would keep the process alive: give
+    // open handles a moment to finish, then exit anyway. The timer itself keeps nothing alive.
+    setTimeout(() => process.exit(), EXIT_GRACE_MS).unref();
+  }
+}
+
+main();

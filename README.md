@@ -29,6 +29,7 @@ copilot plugin install learned-skills@thornfield-plugins
 | [summon-human](plugins/summon-human/) | Lets an agent ask [frond-alarm](https://github.com/karmaterminal/frond-alarm) to phone figs, the Thornfield frond's human, and read what happened, using only the caller's GitHub token. For callers the alarm lists; a skill and a standard-library script, no hooks or servers. |
 | [mikrotik-switch](plugins/mikrotik-switch/) | Manage a CRS312 via RouterOS SSH or SwOS web access. Includes LACP, Safe Mode changes, scripting and Netwatch, API access, and SNMPv3/OTel monitoring. |
 | [nanokvm-console](plugins/nanokvm-console/) | A local MCP bridge to NanoKVM consoles: screenshot, mouse and keyboard for one or many boxes. Each box is pinned by its certificate's public key before anything is sent, and its API key stays in a private file. Media tools only when you name them. |
+| [code27-companion](plugins/code27-companion/) | Use a CODE27 Companion Hub ("Codie") on your network: speak through the character, ask its AI, keep a noticeboard of notes, reminders and alarms, drive its screen and lights, and follow its events into a file or an OpenClaw hook. Pairs with the code on the device and keeps its own revocable credential. |
 
 ## Contributing
 

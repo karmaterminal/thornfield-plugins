@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "code27-companion": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/skills/code27-companion/scripts/code27",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

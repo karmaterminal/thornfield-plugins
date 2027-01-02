@@ -265,6 +265,59 @@ Uninstall the plugin: `/plugin uninstall nanokvm-console@thornfield-plugins`. De
 and the key files when you no longer need them, and regenerate the box's API key in its AI settings if
 a key file may have been copied.
 
+## code27-companion
+
+code27-companion is one skill and one program, `skills/code27-companion/scripts/code27`, which runs on
+your machine as a command-line tool or as an MCP server that your client starts over stdio. It has no
+hooks and no background runs of its own; `code27 events` runs only while you keep it running.
+
+### What it reads
+
+- **Its devices file**, `~/.config/code27/devices.json` (or the file `CODE27_CONFIG` names), on every
+  call.
+- **Each device's credential file**, at each request to that device. The secret in it only computes the
+  request's signature: it is never sent, printed, logged or returned to the client.
+- **Its copy of CODE27's OpenAPI file**, for `code27 ops`, and the **hook token file** you name for
+  `code27 events --openclaw`.
+- **From each device**, over HTTP on your local network: whatever the tools you call return. That can be
+  the device's state, the character's answers, the noticeboard's entries, chat history or other data you
+  read with `code27 read`, and events, which can include transcripts of what people in the room said to
+  the device. These go to your client, and from there, like the rest of the conversation, to the
+  inference provider.
+
+### What it writes, and where
+
+- **On your machine:** the devices file (`code27 add`); one credential file per paired device, and a
+  pairing file while a pairing is under way, both with mode 600; the OpenAPI copy (`code27 spec fetch`
+  or `import`); and a JSON-lines file if you ask `code27 events` for one.
+- **On a device:** what the tools you call do. Speech is heard in the room, and queued speech is saved to
+  the device's chat history. A chat turn is saved to chat history unless you choose otherwise
+  (`--retention full` also updates the character's memory and diary). The noticeboard's notes,
+  reminders and alarms, display and light settings, and anything `code27 call` changes are kept on the
+  device; the noticeboard also shows in the owner's CODE27 app. Pairing creates a credential on the
+  device labelled with this computer's host name.
+
+### What leaves your machine, and to whom
+
+- **To each configured device**, and to no other host: the signed requests for the tools you call. The
+  device's API is plain HTTP, so anyone who can watch your local network can read the requests and
+  answers, though not sign new ones. The plugin never follows a redirect.
+- **To CODE27's website**, only when you run `code27 spec fetch`: a request for its developer page and for
+  the OpenAPI file that page links to.
+- **To an OpenClaw Gateway**, only while you run `code27 events --openclaw`: a short notice for each event
+  (wake hooks) or the event's details (agent hooks), with your hook token.
+- **To the inference provider, through your client**: the tool results, as part of your conversation.
+
+The plugin has no telemetry and contacts no service of ours.
+
+### How to delete it
+
+Run `code27 unpair NAME` for each device: it revokes this computer's credential on the device and deletes
+the file. A pairing kept with `--master` can't be revoked through the API. Then uninstall the plugin
+(`/plugin uninstall code27-companion@thornfield-plugins`) and delete `~/.config/code27/` and any
+JSON-lines files you asked for. Notes, reminders and alarms stay on the device until you remove them
+(`code27 board remove ID`, or in the CODE27 app), and so does chat history.
+
 ## Changes and contact
 
 Changes to this policy are made in this file, and its history is the repository's git history.
